@@ -68,7 +68,7 @@ compared without it):
 ```yaml
 - id: ustc-provider-manager
   config:
-    trustedHosts: ['100.126.54.11']
+    trustedHosts: ['192.0.2.10']   # the machine you open the app from
 ```
 
 Administration from another machine also needs a token, because a `Host` header proves
@@ -111,7 +111,7 @@ avoids that. After installing, confirm the settings section shows the new versio
 
 ```
 cd <plugin-dir>   # the installed package, e.g. $DSH_HOME/profiles/desktop/node_modules/dsh-ustc-provider-manager
-powershell -File scripts/rollback-default-model.ps1 -Provider ustc-wmw [-DryRun] [-Profile desktop]
+powershell -File scripts/rollback-default-model.ps1 -Provider ustc-<key> [-DryRun] [-Profile desktop]
 ```
 
 DSH composes patches last-wins, so the script edits the **highest-precedence** occurrence:
