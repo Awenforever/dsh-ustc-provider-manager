@@ -1,0 +1,6 @@
+# dsh-ustc-provider-manager bundle: one adapter row, configured per deployment.
+- insert:
+    - id: ustc-provider-manager
+      name: dsh-ustc-provider-manager
+      config:
+        keys: []

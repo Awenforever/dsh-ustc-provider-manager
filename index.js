@@ -1,0 +1,1790 @@
+/**
+ * Host half of dsh-ustc-provider-manager.
+ *
+ * Registers one in-process LLM adapter ("ustc-lb") that fronts N USTC keys. The
+ * adapter is the only place that sees every model request, so new sessions,
+ * subagents, scheduled tasks and peer sessions all pass the same admission gate.
+ * Keys never leave this process: the client half only sees pool state.
+ */
+
+import { KeyPool, eligibility as poolEligibility } from './pool.js'
+import { buildBody, postStream, translateChunk, UpstreamError } from './upstream.js'
+import { VERSION } from './version.js'
+
+const ROUTE = '/plugins/dsh-ustc-provider-manager'
+const PROVIDER = 'ustc-lb'
+const PROVIDER_NAME = 'USTC 号池'
+const DEFAULT_BASE_URL = 'https://api.llm.ustc.edu.cn'
+
+/** Models the pool route advertises; ids mirror the USTC gateway's own list. */
+const CATALOG = [
+  {
+    id: 'deepseek-v4-flash-ascend',
+    name: 'deepseek-v4-flash-ascend',
+    description: 'USTC 网关上的 DeepSeek Flash（Ascend 后端）',
+    contextWindow: 1000000,
+    maxTokens: 8192,
+  },
+  {
+    id: 'smart/default',
+    name: 'smart/default',
+    description: 'USTC 网关的自动路由模型',
+    contextWindow: 1000000,
+    maxTokens: 8192,
+  },
+  {
+    // The id the official USTC DSH guide uses; without it users following the guide hit
+    // UNKNOWN_MODEL and no key is ever tried.
+    id: 'deepseek-flash',
+    name: 'deepseek-flash',
+    description: 'DeepSeek Flash（USTC 官方 DSH 指南模型）',
+    contextWindow: 393216,
+    maxTokens: 32768,
+  },
+]
+
+const EFFORTS = [
+  { id: 'off', name: 'none' },
+  { id: 'low', name: 'low' },
+  { id: 'high', name: 'high' },
+  { id: 'max', name: 'max' },
+]
+
+export const inject = ['webServer', 'llm']
+
+const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
+
+/** Effective config of one loader row, mirroring how the host composes patches. */
+function rowConfig(row) {
+  const override = row && row.override && typeof row.override === 'object' ? row.override : null
+  if (override && Object.keys(override).length > 0) return override
+  const inherited = row && row.inherited && typeof row.inherited === 'object' ? row.inherited : null
+  if (inherited && Object.keys(inherited).length > 0) return inherited
+  const direct = row && row.entry && row.entry.options && row.entry.options.config
+  return direct && typeof direct === 'object' ? direct : {}
+}
+
+/**
+ * Seed the pool from the providers the profile already declares, so an existing
+ * installation upgrades with zero manual configuration. Explicit config wins.
+ */
+const POOL_REF_PREFIX = 'USTC_POOL_'
+
+/** NFC, no control/format characters, bounded: a label is identity, not free text. */
+function normalizeLabel(raw) {
+  return String(raw)
+    .normalize('NFC')
+    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]|\u{E0000}-\u{E007F}/gu, '')
+    .trim()
+    .slice(0, 64)
+}
+
+/**
+ * Derive a pool-owned credential reference. The prefix keeps user-added keys from
+ * colliding with the provider refs the profile declares (USTC_FLH_API_KEY and friends);
+ * labels that slug to nothing get a deterministic suffix.
+ */
+function refFor(label) {
+  const stem = String(label).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  if (stem !== '') return POOL_REF_PREFIX + stem + '_API_KEY'
+  let hash = 0
+  for (const char of String(label)) hash = (hash * 31 + char.codePointAt(0)) >>> 0
+  return POOL_REF_PREFIX + 'KEY_' + hash.toString(36).toUpperCase() + '_API_KEY'
+}
+
+/** Every apiKeyEnv the profile's own providers declare, regardless of pool state. */
+function declaredProviderRefs(editor) {
+  if (!editor || typeof editor.configuration !== 'function') return new Set()
+  let rows = []
+  try { rows = editor.configuration() } catch { return new Set() }
+  const refs = new Set()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+    if (name !== PI_AI_PLUGIN) continue
+    const providers = rowConfig(row).providers
+    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) continue
+    for (const definition of Object.values(providers)) {
+      const ref = definition && typeof definition === 'object' && typeof definition.apiKeyEnv === 'string'
+        ? definition.apiKeyEnv.trim()
+        : ''
+      if (ref !== '') refs.add(ref)
+    }
+  }
+  return refs
+}
+
+function discoverKeysFromConfig(editor) {
+  if (!editor || typeof editor.configuration !== 'function') return []
+  let rows = []
+  try { rows = editor.configuration() } catch { return [] }
+  const found = []
+  const seen = new Set()
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+    if (name !== PI_AI_PLUGIN) continue
+    const providers = rowConfig(row).providers
+    if (!providers || typeof providers !== 'object' || Array.isArray(providers)) continue
+    for (const [providerId, definition] of Object.entries(providers)) {
+      if (!/^ustc-/.test(providerId)) continue
+      const value = definition && typeof definition === 'object' ? definition : {}
+      const ref = typeof value.apiKeyEnv === 'string' ? value.apiKeyEnv.trim() : ''
+      if (ref === '' || seen.has(providerId) || seen.has('ref:' + ref)) continue
+      seen.add(providerId)
+      seen.add('ref:' + ref)
+      found.push({
+        id: providerId.replace(/^ustc-/, ''),
+        // A profile's displayName is untrusted text; it goes through the same
+        // normalisation as a label typed in the UI.
+        label: normalizeLabel(typeof value.displayName === 'string' && value.displayName !== '' ? value.displayName : providerId),
+        credential: ref,
+      })
+    }
+  }
+  return found
+}
+
+/**
+ * Secrets this process wrote but no key references (a crash between set and commit, or a
+ * failed unset). Without this they are invisible: you cannot see or delete them.
+ */
+const ORPHAN_LIMIT = 64
+const orphanRefs = new Set()
+
+function noteOrphan(ref) {
+  if (typeof ref !== 'string' || ref === '') return
+  if (orphanRefs.has(ref)) return
+  orphanRefs.add(ref)
+  // Unbounded growth would leak one entry per failed attempt; the oldest are dropped.
+  while (orphanRefs.size > ORPHAN_LIMIT) {
+    const oldest = orphanRefs.values().next()
+    if (oldest.done) break
+    orphanRefs.delete(oldest.value)
+  }
+}
+
+/** Limits are recomputed per apply so removing an override restores the default. */
+function keyLimits(config) {
+  // Every tuning knob the pool exposes must be forwarded, or a documented option is
+  // silently ignored.
+  const limits = {}
+  for (const name of ['concurrency', 'rpm', 'wallFraction', 'cooldownMs', 'rpmWindowMs', 'lookaheadMs',
+    'burnRateSmoothing', 'budgetFreshMs', 'strikeThreshold', 'strikeCooldownMs']) {
+    const value = config[name]
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) limits[name] = value
+  }
+  return limits
+}
+
+/** The breaker outlives apply(): a config write must not hide a tripped pool. */
+function newFuseState() {
+  return { failures: 0, trippedAt: 0, threshold: 5, cooldownMs: 60_000, probeLeaseMs: 120_000, probeAt: 0, probeGeneration: 0, lastCode: null }
+}
+
+/** Pools survive an apply()/dispose() cycle; a config write restarts the instance. */
+const sharedPools = new Map() // baseURL -> { pool, fuse }
+
+export function apply(ctx, config = {}) {
+  const configuredKeys = Array.isArray(config.keys) ? config.keys : []
+  const managed = config.managed === true
+  const discovered = managed || configuredKeys.length > 0 || config.autoDiscover === false
+    ? []
+    : discoverKeysFromConfig(ctx.get('configEditor'))
+  const keys = configuredKeys.length > 0 ? configuredKeys : discovered
+  const baseURL = typeof config.baseURL === 'string' && config.baseURL.trim() !== ''
+    ? config.baseURL.trim()
+    : DEFAULT_BASE_URL
+  /** How long a request may wait for a slot when every key is saturated. */
+  const debugRoutes = config.debug === true
+  const queueTimeoutMs = Number.isFinite(config.queueTimeoutMs) && config.queueTimeoutMs >= 0
+    ? config.queueTimeoutMs
+    : 20_000
+  // Keep at most two pools: repeatedly probing a different baseURL would otherwise
+  // leave a full pool (with its sticky table) behind for every address.
+  const poolKey = baseURL
+  if (!sharedPools.has(poolKey) && sharedPools.size >= 2) {
+    const oldest = sharedPools.keys().next()
+    if (!oldest.done) sharedPools.delete(oldest.value)
+  }
+  let shared = sharedPools.get(poolKey)
+  if (shared === undefined) {
+    shared = { pool: new KeyPool(keys, keyLimits(config)), fuse: newFuseState() }
+    sharedPools.set(poolKey, shared)
+  } else {
+    // Surviving keys keep their cooldown, budgets, strikes, sticky bindings and inflight
+    // counters; configure() preserves everything by id. Limits are recomputed, so
+    // removing an override really does fall back to the defaults.
+    shared.pool.setLimits(keyLimits(config))
+    shared.pool.configure(keys)
+  }
+  const pool = shared.pool
+  // Test-only handle: proves the pool survives an apply() restart.
+  if (ctx && typeof ctx === 'object' && '__exposePool' in ctx) ctx.__poolForTest = pool
+
+  // A broken adapter would otherwise take every model call down with it. After
+  // repeated failures the pool stops dispatching, cools down, and then lets a single
+  // probe through (half-open) instead of retrying forever.
+  const fuse = shared.fuse
+  fuse.threshold = Number.isFinite(config.fuseThreshold) && config.fuseThreshold > 0 ? config.fuseThreshold : 5
+  fuse.cooldownMs = Number.isFinite(config.fuseCooldownMs) && config.fuseCooldownMs >= 0 ? config.fuseCooldownMs : 60_000
+  fuse.probeLeaseMs = Number.isFinite(config.fuseProbeLeaseMs) && config.fuseProbeLeaseMs > 0 ? config.fuseProbeLeaseMs : 120_000
+
+  function fuseBlocked() {
+    return fuse.trippedAt !== 0 && Date.now() - fuse.trippedAt < fuse.cooldownMs
+  }
+
+  /** pass | blocked | armed (cooldown over, probe not yet taken) | probe */
+  function fuseStage() {
+    if (fuse.trippedAt === 0) return 'pass'
+    if (fuse.probeAt !== 0) return 'probe'
+    return fuseBlocked() ? 'blocked' : 'armed'
+  }
+
+  /**
+   * One gate for all three fuse states. `probe` is granted to exactly one request
+   * after the cooldown; concurrent requests see `blocked` until it settles.
+   */
+  function enterFuse() {
+    if (fuse.trippedAt === 0) return { kind: 'pass' }
+    const now = Date.now()
+    if (fuse.probeAt !== 0 && now - fuse.probeAt > fuse.probeLeaseMs) {
+      // The lease expired: bump the generation so a late settlement cannot claim the
+      // probe that replaces it.
+      fuse.probeAt = 0
+      fuse.probeGeneration += 1
+    }
+    if (now - fuse.trippedAt < fuse.cooldownMs) return { kind: 'blocked' }
+    if (fuse.probeAt !== 0) return { kind: 'blocked' }
+    fuse.probeAt = now
+    return { kind: 'probe', token: fuse.probeGeneration }
+  }
+
+  function settleProbe(gate, ok) {
+    if (gate === null || gate.kind !== 'probe') return
+    // Only the probe that still owns the lease may settle it.
+    if (gate.token !== fuse.probeGeneration || fuse.probeAt === 0) return
+    fuse.probeAt = 0
+    if (ok) {
+      fuse.failures = 0
+      fuse.trippedAt = 0
+    } else {
+      fuse.trippedAt = Date.now()
+      fuse.failures = Math.max(fuse.failures, fuse.threshold)
+    }
+  }
+
+  function recordSuccess() {
+    fuse.failures = 0
+    fuse.trippedAt = 0
+  }
+
+  function recordFailure(code = null) {
+    fuse.lastCode = code
+    fuse.failures += 1
+    if (fuse.failures >= fuse.threshold) {
+      fuse.trippedAt = Date.now()
+      note({ kind: 'fuse-tripped', failures: fuse.failures })
+    }
+  }
+
+  let budgetPolling = true
+
+  const log = []
+  const note = (entry) => {
+    log.push({ at: Date.now(), ...entry })
+    if (log.length > 200) log.shift()
+  }
+
+  function catalogEntry(model) {
+    // Keep both shapes: the runtime reads the flat fields for display and the nested
+    // ones for capacity; extra properties are ignored.
+    return Object.assign({ provider: PROVIDER }, model, {
+      inputModalities: ['text'],
+      context: { contextWindow: model.contextWindow },
+      defaultMaxTokens: model.maxTokens,
+    })
+  }
+
+  function exactInfo(modelId) {
+    // A deployment may be authorised for models this file has never heard of; refusing
+    // them makes the whole route unusable for that account.
+    const model = CATALOG.find((candidate) => candidate.id === modelId)
+      ?? { id: modelId, name: String(modelId), description: 'USTC gateway model', contextWindow: 262_144, maxTokens: 32_768 }
+    return {
+      provider: PROVIDER,
+      id: model.id,
+      name: model.name,
+      description: model.description,
+      inputModalities: ['text'],
+      context: { contextWindow: model.contextWindow },
+      defaultMaxTokens: model.maxTokens,
+      reasoning: { efforts: EFFORTS.map((effort) => Object.assign({}, effort)), defaultEffort: 'high' },
+    }
+  }
+
+  async function resolveApiKey(ref, signal) {
+    if (typeof ref !== 'string' || ref === '') return undefined
+    const credentials = ctx.get('credentials')
+    if (credentials && typeof credentials.resolve === 'function') {
+      try {
+        // resolve() answers { value, source }, not a bare string. A hung credential
+        // store must not pin a slot forever, and an IO error is not a dead key.
+        let timer = null
+        let onAbort = null
+        const guard = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new UpstreamError('credential store timed out', { code: 'TIMEOUT' })), 5_000)
+          if (signal && typeof signal.addEventListener === 'function') {
+            onAbort = () => reject(new UpstreamError('aborted', { code: 'ABORTED' }))
+            signal.addEventListener('abort', onAbort, { once: true })
+          }
+        })
+        let resolved
+        try {
+          resolved = await Promise.race([credentials.resolve(ref), guard])
+        } finally {
+          // Leaving the listener behind leaks one per request on a long-lived signal.
+          if (timer !== null) clearTimeout(timer)
+          if (onAbort !== null && signal) signal.removeEventListener('abort', onAbort)
+        }
+        const value = resolved && typeof resolved === 'object' ? resolved.value : resolved
+        if (typeof value === 'string' && value !== '') {
+          knownSecrets.delete(value)
+          knownSecrets.add(value)
+          // The secret is back: do not keep the key rested for a missing-credential error.
+          // Only a credential that came BACK clears its rest. Clearing on every resolve
+          // would reset strikes to 1 and erase a 429 cooldown earned by another request.
+          const key = pool.keys.find((candidate) => candidate.credential === ref)
+          if (key !== undefined && key.lastError !== null && key.lastError.code === 'MISSING_CREDENTIAL') {
+            key.cooldownUntil = null
+            key.lastError = null
+          }
+          while (knownSecrets.size > 64) knownSecrets.delete(knownSecrets.values().next().value)
+          return value
+        }
+      } catch (error) {
+        if (error instanceof UpstreamError) throw error
+        note({ kind: 'credential-error', ref, message: scrub(String(error && error.message || error)).slice(0, 160) })
+        throw new UpstreamError('credential store unavailable', { code: 'TRANSPORT' })
+      }
+    }
+    const fromEnv = typeof process !== 'undefined' ? process.env[ref] : undefined
+    if (typeof fromEnv === 'string' && fromEnv !== '') {
+      // An env-resolved secret is just as leakable as a stored one.
+      knownSecrets.delete(fromEnv)
+      knownSecrets.add(fromEnv)
+      while (knownSecrets.size > 64) knownSecrets.delete(knownSecrets.values().next().value)
+    }
+    return typeof fromEnv === 'string' && fromEnv !== '' ? fromEnv : undefined
+  }
+
+  /**
+   * One attempt against one key. Returns the chunks it produced, or throws an
+   * UpstreamError the caller can classify (429 rests the key and retries).
+   */
+  async function* attempt(key, options, signal) {
+    const apiKey = await resolveApiKey(key.credential, signal)
+    if (apiKey === undefined) {
+      throw new UpstreamError('missing credential ' + key.credential, { code: 'MISSING_CREDENTIAL' })
+    }
+    const body = buildBody(options)
+    const state = { indexHint: Date.now(), blocks: null, usage: undefined, finishReason: null, sawFinish: false, sawDone: false }
+    const meta = { sawDone: false, sawEof: false }
+    try {
+    for await (const payload of postStream({ baseURL, apiKey, body, signal, meta })) {
+      let chunks
+      try {
+        chunks = translateChunk(payload, state)
+      } catch (error) {
+        // A translation failure is not a transport problem: retrying another key would
+        // hide the real defect and burn the whole pool.
+        const failure = new UpstreamError('invalid response frame: ' + String(error && error.message || error), { code: 'INVALID_RESPONSE' })
+        failure.partialUsage = state.usage
+        throw failure
+      }
+      for (const chunk of chunks) yield { chunk, key: key.id }
+    }
+    } catch (error) {
+      // A frame carrying usage may already have arrived; losing it would under-report
+      // the turn, so attach whatever was parsed.
+      if (error && typeof error === 'object' && error.partialUsage === undefined) error.partialUsage = state.usage
+      throw error
+    }
+    state.sawDone = meta.sawDone
+    yield { final: state, key: key.id }
+  }
+
+  /**
+   * Admission with a short wait. Saturation (every key busy or rate-limited) is
+   * temporary by nature: a slot frees up in seconds, so a request waits for one
+   * instead of failing immediately. Hard refusals (all cooling, all disabled) still
+   * end quickly once the deadline passes.
+   */
+  // Ticket order keeps the wait queue FIFO: with pure polling, a late arrival can take
+  // every slot first and an early waiter starves.
+  const waitTickets = []
+  let ticketSeq = 0
+
+  function soonestRecoveryMs(now) {
+    const waits = pool.keys
+      .filter((key) => key.enabled)
+      .map((key) => {
+        const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
+        const recentHits = Array.isArray(key.rpmHits) ? key.rpmHits.filter((at) => now - at < pool.limits.rpmWindowMs).length : 0
+        const rpmBlocked = recentHits >= (key.rpm ?? pool.limits.rpm)
+        const rpmFree = rpmBlocked && key.rpmHits.length > 0 ? Math.max(0, key.rpmHits[0] + pool.limits.rpmWindowMs - now) : 0
+        return Math.max(cooldown, rpmFree)
+      })
+    return waits.length === 0 ? 0 : Math.min(...waits)
+  }
+
+  /** The host gives up instead of waiting when a delay exceeds its own cap. */
+  function retryReportCapMs() {
+    try {
+      const policy = ctx.llm && typeof ctx.llm.providerRetryPolicy === 'function'
+        ? ctx.llm.providerRetryPolicy(PROVIDER)
+        : null
+      if (policy && Number.isFinite(policy.maxDelayMs) && policy.maxDelayMs > 0) return policy.maxDelayMs
+    } catch { /* fall through */ }
+    return 60_000
+  }
+
+  function sleepWithAbort(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) { reject(new UpstreamError('aborted', { code: 'ABORTED' })); return }
+      const timer = setTimeout(() => { cleanup(); resolve() }, Math.max(0, ms))
+      const onAbort = () => { cleanup(); reject(new UpstreamError('aborted', { code: 'ABORTED' })) }
+      const cleanup = () => { clearTimeout(timer); if (signal) signal.removeEventListener('abort', onAbort) }
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  async function admitWithWait(scope, signal, exclude = null, deadline = null) {
+    if (ctx && typeof ctx === 'object' && '__admitDeadlines' in ctx) ctx.__admitDeadlines.push(deadline)
+    // Nothing to wait for: an empty pool or every key disabled is a permanent state.
+    if (pool.keys.length === 0 || pool.keys.every((key) => !key.enabled)) return null
+    if (signal && signal.aborted) throw new UpstreamError('aborted before admission', { code: 'ABORTED' })
+    const now = Date.now()
+    const soonestRecovery = Math.min(...pool.keys
+      .filter((key) => key.enabled)
+      .map((key) => {
+        const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
+        // Only a key that is actually rate-limited has an rpm recovery time; a few
+        // recent hits are not a reason to give up before the deadline.
+        const recentHits = Array.isArray(key.rpmHits)
+          ? key.rpmHits.filter((at) => now - at < pool.limits.rpmWindowMs).length
+          : 0
+        const rpmBlocked = recentHits >= (key.rpm ?? pool.limits.rpm)
+        const rpmFree = rpmBlocked && key.rpmHits.length > 0
+          ? Math.max(0, key.rpmHits[0] + pool.limits.rpmWindowMs - now)
+          : 0
+        return Math.max(cooldown, rpmFree)
+      }))
+    // Waiting is only worthwhile if a slot can actually appear before the deadline.
+    if (soonestRecovery > queueTimeoutMs) return null
+    const started = Date.now()
+    const budget = deadline === null ? started + queueTimeoutMs : Math.min(deadline, started + queueTimeoutMs)
+    let waited = 0
+    const ticket = ++ticketSeq
+    waitTickets.push(ticket)
+    // The ticket must leave the queue on *every* exit path: a cancelled request that
+    // keeps its ticket at the head freezes admission for the whole process.
+    try {
+      for (;;) {
+        const tick = Date.now()
+        if (signal && signal.aborted) throw new UpstreamError('aborted while queued', { code: 'ABORTED' })
+        const atHead = waitTickets[0] === ticket
+        const key = atHead ? pool.admit(tick, scope, exclude) : null
+        if (key !== null) {
+          if (waited > 0) note({ kind: 'queued-served', scope, waitedMs: waited })
+          return key
+        }
+        if (atHead) {
+          // The head could not use the free capacity (for example its retry exclusion
+          // covers the only idle key). Let the next waiter try instead of blocking it.
+          waitTickets.push(waitTickets.shift())
+        }
+        if (tick >= budget) return null
+        const slice = Math.min(waitTickets.length > 1 ? 50 : 200, deadline - tick)
+        await new Promise((resolve) => setTimeout(resolve, slice))
+        waited = Date.now() - started
+      }
+    } finally {
+      const position = waitTickets.indexOf(ticket)
+      if (position >= 0) waitTickets.splice(position, 1)
+    }
+  }
+
+  /** Re-throw a copy whose message and failure carry no secret. */
+  function scrubError(error) {
+    if (error === null || typeof error !== 'object') return error
+    const message = scrub(String(error.message || error))
+    const failure = error.failure && typeof error.failure === 'object'
+      ? Object.assign({}, error.failure, { message: scrub(String(error.failure.message || '')) })
+      : error.failure
+    if (typeof UpstreamError === 'function' && error instanceof UpstreamError) {
+      return new UpstreamError(message, {
+        status: Number.isFinite(error.status) ? error.status : 0,
+        code: error.code || 'TRANSPORT',
+        failure: failure ?? undefined,
+      })
+    }
+    return error
+  }
+
+  async function* streamImpl(options) {
+    // The queue budget belongs to the request: waiting on key A then key B must not
+    // restart the clock and multiply the total wait by the pool size.
+    const queueDeadline = Date.now() + queueTimeoutMs
+    let gate = null
+    let succeeded = false
+    let lastError = null
+    const rid = Math.random().toString(36).slice(2, 10)
+    try {
+    if (fuseBlocked()) {
+      note({ kind: 'fuse-blocked', failures: fuse.failures })
+      throw new UpstreamError('号池熔断中：连续失败 ' + fuse.failures + ' 次，稍后自动恢复', {
+        code: 'LB_TRIPPED',
+        failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: Math.max(1, (fuse.trippedAt + fuse.cooldownMs) - Date.now()) },
+      })
+    }
+    const signal = options.signal
+    if (pool.keys.length === 0) throw new UpstreamError('no key is configured', { code: 'NO_KEY' })
+    const scope = typeof options.sessionId === 'string' ? options.sessionId : null
+    // admit() binds a conversation that had no key yet. That provisional binding must
+    // not outrank the key that really answered: otherwise a new conversation whose first
+    // key fails keeps retrying the bad key on every following turn.
+    const hadBinding = scope !== null && pool.sticky.has(scope)
+    const tried = new Set()
+
+    const maxRounds = Math.max(1, pool.keys.length)
+    let passes = 0
+    for (let round = 0; round < maxRounds * 2; round++) {
+      if (tried.size >= pool.keys.length) {
+        if (passes >= 1) break
+        const soonest = soonestRecoveryMs(Date.now())
+        // Nothing is recovering: a second pass would just repeat every failed call.
+        if (!(soonest > 0) || soonest > queueTimeoutMs) break
+        passes += 1
+        await sleepWithAbort(soonest, signal)
+        tried.clear()
+      }
+      const key = await admitWithWait(scope, signal, tried, queueDeadline)
+      if (key === null) {
+        if (lastError === null) {
+          const enabled = pool.keys.filter((key) => key.enabled)
+          if (enabled.length === 0) {
+            note({ kind: 'exhausted', scope, message: 'no enabled key' })
+            throw new UpstreamError('every key is disabled', { code: 'NO_KEY' })
+          }
+          // Every key is momentarily busy, cooling or rate-limited: tell the runtime to
+          // wait rather than presenting this as a permanent failure.
+          // Report a delay the host's retry policy can actually honour; a value above its
+        // maxDelayMs makes it drop the retry instead of waiting.
+        const soonest = Math.max(1, Math.min(soonestRecoveryMs(Date.now()) || queueTimeoutMs, retryReportCapMs()))
+          note({ kind: 'exhausted', scope, message: 'all keys busy for ' + soonest + 'ms' })
+          throw new UpstreamError('all keys are busy or cooling down', {
+            code: 'RATE_LIMIT',
+            failure: { message: 'all keys are busy or cooling down', code: 'RATE_LIMIT', providerRetryAfterMs: soonest },
+          })
+        }
+        const message = lastError !== null
+          ? 'no key left after ' + tried.size + ' attempts: ' + lastError.code
+          : 'no key is eligible right now'
+        note({ kind: 'exhausted', scope, message })
+        throw new UpstreamError(message, { code: lastError ? lastError.code : 'NO_KEY' })
+      }
+      if (gate === null) {
+        // Claim the half-open probe only once a key is in hand: holding it while
+        // queued would reject every other request for the whole queue window.
+        gate = enterFuse()
+        if (gate.kind === 'blocked') {
+          pool.release(key.id)
+          note({ kind: 'fuse-blocked', failures: fuse.failures })
+          throw new UpstreamError('号池熔断中：连续失败 ' + fuse.failures + ' 次，稍后自动恢复', {
+            code: 'LB_TRIPPED',
+            failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: Math.max(1, (fuse.trippedAt + fuse.cooldownMs) - Date.now()) },
+          })
+        }
+        if (gate.kind === 'probe') note({ kind: 'fuse-probe', failures: fuse.failures })
+      }
+      tried.add(key.id)
+      if (typeof options.onDispatch === 'function') {
+        try { options.onDispatch(key.id) } catch { /* attribution is best-effort */ }
+      }
+      note({ kind: 'dispatch', rid, scope, key: key.id, model: options.model, purpose: options.purpose })
+      const startedAt = Date.now()
+      let final = null
+      let usageYielded = false
+      let yielded = 0
+      let visibleBlocks = 0
+      try {
+        for await (const item of attempt(key, options, signal)) {
+          if (item.final !== undefined) {
+            final = item.final
+            continue
+          }
+          yield item.chunk
+          yielded += 1
+          if (item.chunk.type === 'block-start') {
+            visibleBlocks += 1
+            if (gate !== null && gate.kind === 'probe') {
+              // The probe proved the pool works; release the gate immediately instead of
+              // holding everyone off until the whole answer finishes.
+              settleProbe(gate, true)
+              gate = { kind: 'settled' }
+            }
+          }
+        }
+        if (final !== null && final.sawFinish !== true) {
+          // Both direct adapters treat a missing finish_reason as a broken stream, even
+          // when a trailing [DONE] arrived.
+          throw new UpstreamError('stream ended without finish_reason', { code: 'STREAM_CLOSED' })
+        }
+        if (final !== null && final.finishReason === 'content_filter') {
+          // A pure refusal carries no visible blocks; calling it EMPTY_RESPONSE would
+          // retry the same refusal on every key. Usage is real and must be billed.
+          if (!usageYielded && final.usage !== undefined) { usageYielded = true; yield { type: 'usage', usage: final.usage } }
+          throw new UpstreamError('content filtered by the provider', { code: 'CONTENT_REFUSED' })
+        }
+        if (final !== null && final.finishReason !== null
+          && !['stop', 'end', 'length', 'tool_calls', 'function_call', 'content_filter'].includes(final.finishReason)) {
+          throw new UpstreamError('unknown finish reason: ' + String(final.finishReason), { code: 'INVALID_RESPONSE' })
+        }
+        if (final !== null && visibleBlocks === 0) {
+          throw new UpstreamError('upstream returned an empty completion', { code: 'EMPTY_RESPONSE' })
+        }
+        if (final !== null && final.finishReason !== 'length' && Array.isArray(final.toolArguments)) {
+          for (const entry of final.toolArguments) {
+            try {
+              if (entry.trim() !== '') JSON.parse(entry)
+            } catch {
+              if (!usageYielded && final.usage !== undefined) { usageYielded = true; yield { type: 'usage', usage: final.usage } }
+              throw new UpstreamError('tool arguments are not valid JSON', { code: 'MALFORMED_RESPONSE' })
+            }
+          }
+        }
+        recordSuccess()
+        succeeded = true
+        pool.clearKeyError(key.id)
+        note({ kind: 'served', rid, scope, key: key.id, elapsedMs: Date.now() - startedAt })
+        // Only a conversation without a live binding adopts this key; a borrow or a
+        // transient-failure retry returns to its original, cache-warm key.
+        if (scope !== null) {
+          if (hadBinding) pool.claim(scope, key.id)
+          else pool.promote(scope, key.id)
+        }
+        if (final !== null) {
+          if (final.usage !== undefined && !usageYielded) {
+            usageYielded = true
+            yield { type: 'usage', usage: final.usage }
+          }
+          const kind = final.finishReason === 'length'
+            ? { kind: 'max-tokens' }
+            : final.finishReason === 'tool_calls' || final.finishReason === 'function_call'
+              ? { kind: 'tool-calls' }
+              : final.finishReason === 'content_filter'
+                ? { kind: 'error', failure: { message: 'content filtered by the provider', code: 'CONTENT_REFUSED' } }
+                : { kind: 'stop' }
+          yield { type: 'finish', reason: kind }
+        }
+        return
+      } catch (error) {
+        lastError = error
+        const code = error && error.code ? error.code : 'TRANSPORT'
+        const status = error && Number.isFinite(error.status) ? error.status : 0
+        note({ kind: 'attempt-failed', rid, scope, key: key.id, code, message: scrub(String(error && error.message || error)).slice(0, 200) })
+        pool.noteKeyError(key.id, { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
+        const keyScopedEarly = code === 'RATE_LIMIT' || code === 'QUOTA' || code === 'AUTH' || code === 'MISSING_CREDENTIAL'
+        // A credential-store failure is global, not this key's fault: blaming the key
+        // would rest every key and then report the wrong reason.
+        const storeFailure = code === 'TRANSPORT' && /credential|keyring|vault/i.test(String(error && error.message || ''))
+        const keyScopedByRepeat = !storeFailure && (code === 'SERVER' || code === 'TIMEOUT' || code === 'TRANSPORT' || code === 'INVALID_RESPONSE')
+        if (keyScopedByRepeat) {
+          // A key that fails deterministically must eventually be rested, or every new
+          // conversation keeps paying a failed round trip on it.
+          pool.strike(key.id, Date.now(), { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
+        }
+        if (keyScopedEarly && scope !== null) pool.unbind(scope)
+        if (keyScopedEarly) {
+          // Even when the answer already reached the caller (so it cannot be retried),
+          // the key itself is now known bad and must rest.
+          const serverWait = error && error.failure && Number.isFinite(error.failure.providerRetryAfterMs)
+            ? error.failure.providerRetryAfterMs
+            : null
+          // Ten minutes is right for a rejected key, far too long for a credential the
+          // operator may be fixing right now.
+          const capMs = retryReportCapMs()
+          const restMs = code === 'AUTH'
+            ? 10 * 60 * 1000
+            : code === 'MISSING_CREDENTIAL'
+              ? 60 * 1000
+              : (serverWait !== null ? Math.min(Math.max(serverWait, 5_000), capMs) : undefined)
+          pool.onRateLimited(key.id, Date.now(), restMs, status)
+        }
+        // Once bytes reached the caller a retry would duplicate the answer, so the
+        // stream is closed with an error finish instead -- exactly what a direct
+        // adapter does, which lets the retry policy decide instead of failing hard.
+        const partialUsage = final === null && error && typeof error === 'object' ? error.partialUsage : undefined
+        if (yielded > 0) {
+          if (!usageYielded && partialUsage !== undefined) {
+            usageYielded = true
+            yield { type: 'usage', usage: partialUsage }
+          }
+          if (!usageYielded && final !== null && final.usage !== undefined) {
+            usageYielded = true
+            yield { type: 'usage', usage: final.usage }
+          }
+          const failure = Object.assign(
+            { message: scrub(String(error && error.message || error)), code },
+            status >= 100 && status <= 599 ? { status } : {},
+          )
+          yield { type: 'finish', reason: code === 'ABORTED' ? { kind: 'aborted', failure } : { kind: 'error', failure } }
+          return
+        }
+        const retryable = code === 'RATE_LIMIT'
+          || code === 'QUOTA'
+          || code === 'MISSING_CREDENTIAL'
+          || code === 'AUTH'
+          || code === 'TRANSPORT'
+          || code === 'TIMEOUT'
+          || code === 'SERVER'
+          || code === 'MALFORMED_RESPONSE'
+          || code === 'EMPTY_RESPONSE'
+          || code === 'STREAM_CLOSED'
+          || code === 'INVALID_RESPONSE'
+        if (!retryable) throw scrubError(error)
+        // Network and gateway failures say nothing about this key: do not idle it.
+      } finally {
+        pool.release(key.id)
+      }
+    }
+    recordFailure(lastError && lastError.code ? lastError.code : null)
+    const failure = lastError && lastError.failure ? lastError.failure : null
+    const safeMessage = scrub(String(lastError && lastError.message || 'all attempts failed'))
+    throw new UpstreamError('all attempts failed: ' + safeMessage, {
+      code: lastError && lastError.code ? lastError.code : 'TRANSPORT',
+      status: lastError && Number.isFinite(lastError.status) ? lastError.status : 0,
+      failure: failure === null ? undefined : Object.assign({}, failure, { message: scrub(String(failure.message || '')) }),
+    })
+    } finally {
+      try {
+        if (gate !== null && gate.kind === 'probe') {
+          const code = lastError && lastError.code
+          // Cancellation and a rejected request say nothing about pool health.
+          if (lastError === null || code === 'ABORTED' || code === 'INVALID_REQUEST' || code === 'CONTEXT_WINDOW_EXCEEDED') {
+            // Only the current lease holder may release it: a stale probe must not clear
+            // the probe that replaced it.
+            if (gate.token === fuse.probeGeneration) fuse.probeAt = 0
+          } else {
+            settleProbe(gate, false)
+          }
+          note({ kind: 'probe-settled', rid, code: code ?? null })
+        }
+      } catch (error) {
+        // A bookkeeping failure must never mask the result of the request.
+        fuse.probeAt = 0
+        note({ kind: 'probe-settle-failed', rid, message: String(error && error.message || error).slice(0, 120) })
+      }
+    }
+  }
+
+  let budgetFetchInFlight = false
+  let budgetPollState = { at: 0, ok: null, reason: null, keys: 0 }
+  let lastBudgetSignature = ''
+
+  async function refreshBudgets() {
+    if (budgetFetchInFlight) return { skipped: 'in-flight' }
+    const web = ctx.get('webServer')
+    const port = web && (web.port ?? web.listenPort ?? web.server?.address?.()?.port)
+    if (!Number.isFinite(port)) return { skipped: 'no-port' }
+    // web.getOrigin() knows about TLS, IPv6 brackets and the real bind address; hand
+    // building the URL from host+port breaks on "::1" and on a LAN bind.
+    const quotaOrigin = (() => {
+      if (typeof web.getOrigin === 'function') {
+        try {
+          const origin = web.getOrigin()
+          if (typeof origin === 'string' && origin !== '') return origin.replace(/\/$/, '')
+        } catch { /* fall through */ }
+      }
+      const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
+      const rawHost = typeof web.host === 'string' && web.host !== '' && web.host !== '0.0.0.0' ? web.host : '127.0.0.1'
+      const host = rawHost.includes(':') && !rawHost.startsWith('[') ? '[' + rawHost + ']' : rawHost
+      return protocol + '://' + host + ':' + port
+    })()
+    budgetFetchInFlight = true
+    const controller = new AbortController()
+    // The quota plugin refreshes key info upstream; a cold snapshot can take many
+    // seconds. Aborting too early turns every budget into "unknown".
+    const timeout = setTimeout(() => controller.abort(), 25_000)
+    try {
+      const response = await fetch(quotaOrigin + '/plugins/dsh-ustc-quota/snapshot', {
+        headers: { accept: 'application/json' },
+        signal: controller.signal,
+      })
+      if (!response.ok) {
+        const reason = 'quota-' + response.status
+        const changed = budgetPollState.ok !== false || budgetPollState.reason !== reason
+        budgetPollState = { at: Date.now(), ok: false, reason, keys: 0 }
+        if (changed) note({ kind: 'budget-poll-failed', message: reason })
+        return { skipped: reason }
+      }
+      const body = await response.json()
+      const observations = {}
+      const blockedIds = new Set()
+      const idsWithBlockedFlag = new Set()
+      for (const entry of Array.isArray(body.keys) ? body.keys : []) {
+        const provider = String(entry.provider || '')
+        const id = provider.replace(/^ustc-/, '')
+        if (!pool.keys.some((key) => key.id === id)) continue
+        const windows = {}
+        for (const window of Array.isArray(entry.windows) ? entry.windows : []) {
+          if (typeof window.limit !== 'number' || !(window.limit > 0)) continue
+          // The quota plugin marks a replayed value in several ways: key-level ok:false
+          // with stale:true, window state 'stale'/'cache', or source 'cache'.
+          // A failed REFRESH (entry.ok === false) still returns the provider's real last
+          // known value: it counts for the ratio and the wall, it just must not advance
+          // the burn-rate projection. A genuine replay (state/source cache) is ignored.
+          const replayed = window.stale === true || window.state === 'stale' || window.state === 'cache' || window.source === 'cache'
+          if (typeof window.used === 'number') {
+            windows[window.id] = {
+              used: window.used,
+              limit: window.limit,
+              resetAt: window.resetAt,
+              state: window.state ?? null,
+              stale: replayed,
+              // Ratio/wall still count; only the projection is held back.
+              frozen: entry.ok === false || replayed,
+            }
+          } else if (window.state === 'resetting' || (typeof window.resetAt === 'string' && Number.isFinite(Date.parse(window.resetAt)) && Date.parse(window.resetAt) <= Date.now())) {
+            // The window rolled over and the provider reports no usage yet: that is a
+            // zero, not "no data", otherwise the old wall never expires.
+            // A reset is a real observation even when it arrives on a cached entry.
+            windows[window.id] = { used: 0, limit: window.limit, resetAt: window.resetAt, state: 'resetting', stale: false }
+          }
+        }
+        if (typeof entry.blocked === 'boolean') {
+          idsWithBlockedFlag.add(id)
+          if (entry.blocked === true) blockedIds.add(id)
+        }
+        if (Object.keys(windows).length > 0) observations[id] = windows
+      }
+      pool.updateBudgets(observations)
+      // "blocked" is the platform's own verdict (soft ban / cooldown); it outranks the
+      // window ratios, which can still look healthy when a key is rested server-side.
+      for (const key of pool.keys) {
+        const blocked = blockedIds.has(key.id)
+        if (blocked && key.lastError === null) {
+          key.lastError = { code: 'RATE_LIMIT', status: 0, at: Date.now(), message: 'blocked by the quota provider' }
+        }
+      }
+      // An empty or partial snapshot means "no data", not "nothing is blocked": clearing
+      // on absence would make a platform-banned key selectable again.
+      const reported = new Set(idsWithBlockedFlag)
+      if (reported.size > 0) pool.setBlocked(blockedIds)
+      const ids = Object.keys(observations)
+      const signature = ids.map((id) => id + ':' + JSON.stringify(observations[id])).join('|')
+      // A 30s heartbeat would otherwise flush real failures out of the ring buffer.
+      if (signature !== lastBudgetSignature) {
+        lastBudgetSignature = signature
+        note({ kind: 'budgets', keys: ids })
+      }
+      const freshKeys = ids.filter((id) => Object.values(observations[id]).some((window) => window.stale !== true)).length
+      budgetPollState = freshKeys === 0
+        ? { at: Date.now(), ok: false, reason: ids.length === 0 ? 'no keys in snapshot' : 'every window was a cached replay', keys: ids.length }
+        : { at: Date.now(), ok: true, reason: null, keys: freshKeys }
+      return { keys: ids }
+    } catch (error) {
+      const reason = String(error && error.message || error).slice(0, 120)
+      const changed = budgetPollState.ok !== false || budgetPollState.reason !== reason
+      budgetPollState = { at: Date.now(), ok: false, reason, keys: 0 }
+      if (changed) note({ kind: 'budget-poll-failed', message: reason })
+      return { skipped: 'error', message: reason }
+    } finally {
+      clearTimeout(timeout)
+      budgetFetchInFlight = false
+    }
+  }
+
+  // ---- key management -------------------------------------------------------
+
+  /** Write the key list back to this plugin's own config row. */
+  /**
+   * Mutate the persisted key list. `mutate` runs inside the config write, so uniqueness
+   * checks against the freshly read base cannot be raced by a second request.
+   */
+  async function persistKeys(mutate) {
+    const entry = ctx.fiber && ctx.fiber.entry
+    const editor = ctx.get('configEditor')
+    if (entry === undefined || editor === undefined) return { ok: false, reason: 'no-config-editor' }
+    const slim = (key) => ({
+      id: key.id,
+      label: key.label,
+      credential: key.credential,
+      ...(key.weight !== undefined && key.weight !== 1 ? { weight: key.weight } : {}),
+      ...(key.concurrency !== undefined ? { concurrency: key.concurrency } : {}),
+      ...(key.rpm !== undefined ? { rpm: key.rpm } : {}),
+      ...(key.enabled === false ? { enabled: false } : {}),
+    })
+    let written = null
+    try {
+      // The mutation runs against the *current* on-disk list, not a stale in-memory
+      // snapshot, so two windows editing different keys cannot drop each other's change.
+      // An empty configured list means "seeded from the profile": fall back to the live
+      // pool, otherwise the first management write would drop every discovered key.
+      await editor.edit(entry, (current) => {
+        const configured = Array.isArray(current.keys) ? current.keys : []
+        const base = configured.length > 0 ? configured : currentKeys()
+        const next = mutate(base.map((key) => Object.assign({}, key)))
+        if (!Array.isArray(next)) throw new Error('mutation did not return a key list')
+        // Re-check the invariants on the list we are about to write: two windows adding
+        // the same label would otherwise both pass the pre-write check.
+        const ids = new Set()
+        const refs = new Set()
+        for (const key of next) {
+          if (!key || typeof key.id !== 'string' || key.id === '') throw new Error('duplicate-id')
+          if (ids.has(key.id)) throw new Error('duplicate-id')
+          ids.add(key.id)
+          const ref = typeof key.credential === 'string' ? key.credential : ''
+          if (ref !== '') {
+            if (refs.has(ref)) throw new Error('credential-name-in-use')
+            refs.add(ref)
+          }
+        }
+        written = next.map((key) => Object.assign({}, key))
+        return Object.assign({}, current, { managed: true, keys: next.map(slim) })
+      })
+      return { ok: true, next: written }
+    } catch (error) {
+      const message = String(error && error.message || error)
+      // dsh-config-editor refuses to write an entry that a higher layer overrides; the
+      // user needs to know which layer to move the config to.
+      if (/overrid/i.test(message)) return { ok: false, reason: 'config-overridden: ' + message.slice(0, 180) }
+      return { ok: false, reason: message.slice(0, 200) }
+    }
+  }
+
+  /** True when any persisted row of this plugin still references the credential. */
+  function refIsPersisted(ref) {
+    const editor = ctx.get('configEditor')
+    if (!editor || typeof editor.configuration !== 'function') return false
+    let rows = []
+    try { rows = editor.configuration() } catch { return false }
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+      if (name !== 'ustc-provider-manager') continue
+      const config = row.override ?? (row.entry && row.entry.options ? row.entry.options.config : null)
+      const keys = config && Array.isArray(config.keys) ? config.keys : []
+      if (keys.some((key) => key && key.credential === ref)) return true
+    }
+    return false
+  }
+
+  function currentKeys() {
+    return pool.keys.map((key) => ({
+      id: key.id,
+      label: key.label,
+      credential: key.credential,
+      enabled: key.enabled,
+      ...(key.weight !== 1 ? { weight: key.weight } : {}),
+      ...(key.concurrency !== undefined ? { concurrency: key.concurrency } : {}),
+      ...(key.rpm !== undefined ? { rpm: key.rpm } : {}),
+    }))
+  }
+
+
+  /** Remove anything that looks like a live secret before it reaches a log or route. */
+  const knownSecrets = new Set()
+
+  function scrub(text) {
+    let out = String(text)
+    for (const secret of knownSecrets) {
+      if (typeof secret !== 'string' || secret.length < 8) continue
+      out = out.split(secret).join('<redacted>')
+      // A gateway that echoes base64(Authorization) must not hand the key back.
+      for (const encoded of [Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('base64url')]) {
+        if (encoded.length >= 8) out = out.split(encoded).join('<redacted>')
+      }
+    }
+    return out
+      .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-<redacted>')
+      .replace(/\bustc-[A-Za-z0-9_-]{8,}/g, 'ustc-<redacted>')
+      .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer <redacted>')
+  }
+
+  const adapter = {
+    providerInfo(provider) {
+      return { id: provider, name: PROVIDER_NAME }
+    },
+    // The host calls these without optional chaining (dsh-token-meter
+    // _routeImagePricing), so a missing method is a TypeError on every pre-step and
+    // auto-compaction silently stops working.
+    imageRequestPricing() {
+      return undefined
+    },
+    imageRequestTarget(provider, model, image) {
+      if (!image || typeof image !== 'object') return undefined
+      return { width: image.width, height: image.height, maxBytes: image.bytes }
+    },
+    // Not an adapter contract: the host adds its own attribution headers per request.
+    // Kept only so an older carrier that asks here still gets a truthful answer.
+    attributionHeaders(identity) {
+      const base = typeof ctx.llm?.attributionHeaders === 'function' ? ctx.llm.attributionHeaders(identity) : {}
+      const host = typeof base['user-agent'] === 'string' ? base['user-agent'] : ''
+      return Object.assign({}, base, {
+        'user-agent': (host === '' ? '' : host + ' ') + 'dsh-ustc-provider-manager/' + VERSION,
+      })
+    },
+    providerRetryPolicy() {
+      // The pool tries every key itself. Leaving this undefined means the runtime's
+      // normal defaults (5 retries) stack on top, so a long step could spin ~100s.
+      return {
+        mode: 'normal',
+        maxRetries: 1,
+        retryableCodes: ['RATE_LIMIT', 'TIMEOUT', 'TRANSPORT', 'SERVER', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'STREAM_CLOSED', 'LB_TRIPPED'],
+        initialDelayMs: 2_000,
+        maxDelayMs: 60_000,
+        jitterRatio: 0.1,
+      }
+    },
+    async listModels() {
+      return CATALOG.map(catalogEntry)
+    },
+    async resolveModel(_provider, model) {
+      return exactInfo(model)
+    },
+    async prepareCall(provider, model) {
+      const info = exactInfo(model)
+      return { model: info, stream: (options) => streamImpl(Object.assign({}, options, { provider, model })) }
+    },
+  }
+
+  ctx.effect(() => {
+    const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+    note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
+    return () => {
+      try { registration?.replace?.([]) } catch {}
+    }
+  }, 'dsh-ustc-provider-manager: adapter')
+
+  ctx.effect(() => {
+    // The test hooks pause this while injecting synthetic budgets, so the real
+    // snapshot cannot overwrite the numbers under test mid-flight.
+    let timer = null
+    let stopped = false
+    let failures = 0
+    // One self-scheduling timer: a failed poll backs off instead of being retried by a
+    // second timer every ten seconds (which doubled the load exactly when it was failing).
+    const schedule = (delay) => {
+      if (stopped) return
+      timer = setTimeout(async () => {
+        if (stopped) return
+        if (budgetPolling) {
+          await refreshBudgets()
+          failures = budgetPollState.ok === false ? failures + 1 : 0
+        }
+        const wait = failures === 0 ? 30_000 : Math.min(10_000 * 2 ** (failures - 1), 300_000)
+        schedule(wait)
+      }, delay)
+    }
+    if (budgetPolling) void refreshBudgets().then(() => {
+      failures = budgetPollState.ok === false ? 1 : 0
+      schedule(failures === 0 ? 30_000 : 10_000)
+    })
+    else schedule(30_000)
+    return () => {
+      stopped = true
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, 'dsh-ustc-provider-manager: budget poller')
+
+  const json = (response, body, status = 200) => {
+    response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    response.end(JSON.stringify(body))
+  }
+
+  // Fires N concurrent tiny requests through the same admission gate the agent
+  // uses, so a spread test does not need N windows.
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/budget',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const key = url.searchParams.get('key')
+      const windowId = url.searchParams.get('window') || '24h'
+      const used = Number(url.searchParams.get('used'))
+      const limit = Number(url.searchParams.get('limit'))
+      if (key !== null && Number.isFinite(used) && Number.isFinite(limit)) {
+        pool.updateBudgets({ [key]: { [windowId]: { used, limit } } })
+      }
+      json(response, { keys: pool.state(), migration: pool.lastMigration ?? null })
+    },
+  }), 'dsh-ustc-provider-manager: budget route')
+
+  // Deterministic tool-call test: give the model one trivial tool and see whether our
+  // translation produces the tool-call chunks the runtime needs.
+  // Long-output test: proves text deltas stream to completion and the usage/finish
+  // chunks arrive in the order the runtime expects.
+  // Raw frame probe: shows whether the gateway reports token usage at all.
+  // Abort test: cancelling mid-stream must surface ABORTED and free the slot.
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/aborttest',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      if (debugDenied(request, response)) return
+      const controller = new AbortController()
+      const before = pool.state().reduce((sum, key) => sum + key.inflight, 0)
+      let error = null
+      let chunks = 0
+      const timer = setTimeout(() => controller.abort(), 800)
+      try {
+        for await (const _chunk of streamImpl({
+          provider: PROVIDER,
+          model: 'deepseek-v4-flash-ascend',
+          sessionId: 'aborttest-' + Date.now(),
+          messages: [{ role: 'user', content: 'Write 600 words about mountains.' }],
+          maxTokens: 1500,
+          signal: controller.signal,
+        })) {
+          chunks += 1
+        }
+      } catch (caught) {
+        error = { message: String(caught && caught.message || caught).slice(0, 120), code: caught && caught.code }
+      } finally {
+        clearTimeout(timer)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const after = pool.state().reduce((sum, key) => sum + key.inflight, 0)
+      json(response, { ok: error !== null && error.code === 'ABORTED', chunks, error, inflightBefore: before, inflightAfter: after })
+    },
+  }), 'dsh-ustc-provider-manager: aborttest route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/rawtest',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      if (debugDenied(request, response)) return
+      const key = pool.admit(Date.now(), null)
+      if (key === null) { json(response, { ok: false, reason: 'no-key' }); return }
+      try {
+        const resolved = typeof ctx.get('credentials')?.resolve === 'function'
+          ? await ctx.get('credentials').resolve(key.credential)
+          : null
+        const apiKey = resolved && typeof resolved === 'object' ? resolved.value : resolved
+        const payloads = []
+        for await (const payload of postStream({
+          // Never publish userinfo or query strings: an operator may paste a signed URL.
+      baseURL: String(baseURL).replace(/\/\/[^/@]*@/, '//<redacted>@').replace(/\?.*$/, ''),
+          apiKey,
+          signal: undefined,
+          body: buildBody({
+            model: 'deepseek-v4-flash-ascend',
+            messages: [{ role: 'user', content: 'Say hi in one word.' }],
+            maxTokens: 20,
+          }),
+        })) {
+          if (payloads.length < 400) payloads.push(payload)
+        }
+        const withUsage = payloads.filter((p) => p && p.usage)
+        const last = payloads[payloads.length - 1] || null
+        json(response, {
+          ok: true,
+          frames: payloads.length,
+          usageFrames: withUsage.length,
+          usage: withUsage[0] ? withUsage[0].usage : null,
+          lastKeys: last ? Object.keys(last) : [],
+          lastChoiceKeys: last && last.choices && last.choices[0] ? Object.keys(last.choices[0]) : [],
+        })
+      } catch (error) {
+        json(response, { ok: false, message: String(error && error.message || error).slice(0, 200) })
+      } finally {
+        pool.release(key.id)
+      }
+    },
+  }), 'dsh-ustc-provider-manager: rawtest route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/longtest',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const words = Math.max(50, Math.min(1200, Number(url.searchParams.get('words')) || 300))
+      const mode = url.searchParams.get('mode') || 'prose'
+      const options = {
+        provider: PROVIDER,
+        model: 'deepseek-v4-flash-ascend',
+        sessionId: 'longtest-' + Date.now(),
+        messages: [{
+          role: 'user',
+          content: mode === 'short'
+            ? 'Reply with exactly one short sentence: the ocean is deep.'
+            : 'Write exactly ' + words + ' words of plain prose about the ocean. No headings, no lists.',
+        }],
+        maxTokens: 2000,
+      }
+      const seen = {}
+      let text = ''
+      let finish = null
+      let usage = null
+      let order = []
+      try {
+        for await (const chunk of streamImpl(options)) {
+          seen[chunk.type] = (seen[chunk.type] || 0) + 1
+          if (chunk.type === 'text-delta') text += chunk.text
+          if (chunk.type === 'finish') finish = chunk.reason
+          if (chunk.type === 'usage') usage = chunk.usage
+          if (order.length < 6) order.push(chunk.type)
+        }
+        json(response, { ok: true, seen, chars: text.length, words: text.split(/\s+/).filter(Boolean).length, finish, usage, firstChunks: order, tail: text.slice(-120) })
+      } catch (error) {
+        json(response, { ok: false, seen, chars: text.length, message: String(error && error.message || error).slice(0, 200) })
+      }
+    },
+  }), 'dsh-ustc-provider-manager: longtest route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/tooltest',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const multi = url.searchParams.get('multi') === '1'
+      const loop = url.searchParams.get('loop') === '1'
+      const tool = (name) => ({
+        name,
+        description: 'Echo the given text back.',
+        parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+      })
+      const options = {
+        provider: PROVIDER,
+        model: 'deepseek-v4-flash-ascend',
+        sessionId: 'tooltest-' + Date.now(),
+        messages: [{
+          role: 'user',
+          content: multi
+            ? 'Call both echo_text and echo_text_2 in the same response, each with text "hi". Do not answer in prose.'
+            : 'Call the echo_text tool with text "hi". Do not answer in prose.',
+        }],
+        tools: multi ? [tool('echo_text'), tool('echo_text_2')] : [tool('echo_text')],
+        maxTokens: 300,
+      }
+      if (loop) {
+        // Full tool round-trip: ask for a call, then send the result back the way the
+        // agent loop does. A broken tool_calls/tool_call_id mapping fails the second step.
+        const toolDef = (name) => ({ name, description: 'Echo the given text back.', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } })
+        const read = async (messages, required) => {
+          const chunks = []
+          for await (const chunk of streamImpl({
+            provider: PROVIDER,
+            model: 'deepseek-v4-flash-ascend',
+            sessionId: 'loop-' + Date.now(),
+            messages,
+            tools: [toolDef('echo_text')],
+            // Only the first turn is forced: the second must be free to answer in prose,
+            // which is what proves the tool result was accepted.
+            ...(required ? { toolChoice: 'required' } : {}),
+            maxTokens: 300,
+          })) chunks.push(chunk)
+          return chunks
+        }
+        const first = await read([{ role: 'user', content: 'Call the echo_text tool with text "hi". Do not answer in prose.' }], true)
+        const callChunk = first.find((chunk) => chunk.type === 'tool-call-delta')
+        const args = first.filter((chunk) => chunk.type === 'tool-call-delta').map((chunk) => chunk.argumentsDelta).join('')
+        if (callChunk === undefined) { json(response, { ok: false, stage: 'first', chunks: first.map((c) => c.type) }); return }
+        const finishFirst = first.find((chunk) => chunk.type === 'finish')
+        const second = await read([
+          { role: 'user', content: 'Call the echo_text tool with text "hi". Do not answer in prose.' },
+          { role: 'assistant', content: [
+            { type: 'tool-call', id: callChunk.id, name: callChunk.name, arguments: args },
+          ] },
+          { role: 'tool', toolCallId: callChunk.id, content: [{ type: 'text', text: 'hi' }] },
+          // A different instruction: re-asking for the same call would just make the
+          // model call again, and this step exists to prove the tool result was accepted.
+          { role: 'user', content: 'Reply with the single word done.' },
+        ])
+        const text = second.filter((chunk) => chunk.type === 'text-delta').map((chunk) => chunk.text).join('')
+        json(response, {
+          ok: true,
+          first: { id: callChunk.id, name: callChunk.name, args, finish: finishFirst ? finishFirst.reason : null },
+          second: { chunks: second.map((c) => c.type), text: text.slice(0, 120), finish: (second.find((c) => c.type === 'finish') || {}).reason ?? null },
+        })
+        return
+      }
+      const seen = {}
+      const calls = new Map()
+      let toolName = null
+      let args = ''
+      let text = ''
+      let finish = null
+      try {
+        for await (const chunk of streamImpl(options)) {
+          seen[chunk.type] = (seen[chunk.type] || 0) + 1
+          if (chunk.type === 'tool-call-delta') {
+            if (chunk.name) toolName = chunk.name
+            args += chunk.argumentsDelta || ''
+            const entry = calls.get(chunk.id) || { name: chunk.name || null, args: '' }
+            if (chunk.name) entry.name = chunk.name
+            entry.args += chunk.argumentsDelta || ''
+            calls.set(chunk.id, entry)
+          }
+          if (chunk.type === 'text-delta') text += chunk.text
+          if (chunk.type === 'finish') finish = chunk.reason
+        }
+        json(response, {
+          ok: true,
+          seen,
+          toolName,
+          args: args.slice(0, 200),
+          calls: [...calls.entries()].map(([id, entry]) => ({ id, name: entry.name, args: entry.args.slice(0, 120) })),
+          text: text.slice(0, 200),
+          finish,
+        })
+      } catch (error) {
+        json(response, { ok: false, seen, message: String(error && error.message || error).slice(0, 200) })
+      }
+    },
+  }), 'dsh-ustc-provider-manager: tooltest route')
+
+  // Occupies slots for a while so the concurrency colouring can be seen and tested
+  // without opening real conversations.
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/hold',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const id = url.searchParams.get('key')
+      const count = Math.max(1, Math.min(32, Number(url.searchParams.get('n')) || 1))
+      const ms = Math.max(500, Math.min(120_000, Number(url.searchParams.get('ms')) || 15_000))
+      const key = pool.keys.find((candidate) => candidate.id === id)
+      if (key === undefined) { json(response, { ok: false, reason: 'no-key' }); return }
+      const now = Date.now()
+      for (let i = 0; i < count; i += 1) pool.record(key, now)
+      setTimeout(() => {
+        for (let i = 0; i < count; i += 1) pool.release(key.id)
+      }, ms)
+      json(response, { ok: true, id, held: count, ms, inflight: key.inflight })
+    },
+  }), 'dsh-ustc-provider-manager: hold route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/poll',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const on = url.searchParams.get('on')
+      if (on !== null) budgetPolling = on !== '0'
+      json(response, { ok: true, polling: budgetPolling })
+    },
+  }), 'dsh-ustc-provider-manager: poll route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/reset',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      if (debugDenied(request, response)) return
+      fuse.failures = 0
+      fuse.trippedAt = 0
+      fuse.probeAt = 0
+      json(response, { ok: true, fuse: { failures: 0, trippedAt: 0, blocked: false } })
+    },
+  }), 'dsh-ustc-provider-manager: reset route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/trip',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      if (debugDenied(request, response)) return
+      recordFailure()
+      json(response, { failures: fuse.failures, tripped: fuse.trippedAt !== 0 })
+    },
+  }), 'dsh-ustc-provider-manager: trip route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/cool',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const key = url.searchParams.get('key')
+      if (key !== null) pool.onRateLimited(key)
+      json(response, { keys: pool.state() })
+    },
+  }), 'dsh-ustc-provider-manager: cool route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/diag',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      if (debugDenied(request, response)) return
+      const now = Date.now()
+      json(response, {
+        limits: pool.limits,
+        webServer: (() => {
+          const web = ctx.get('webServer')
+          return web === undefined ? null : Object.keys(web)
+        })(),
+        keys: pool.keys.map((key) => ({
+          id: key.id,
+          windows: key.windows,
+          enabled: key.enabled,
+          inflight: key.inflight,
+          eligible: poolEligibility(key, pool.limits, now),
+        })),
+      })
+    },
+  }), 'dsh-ustc-provider-manager: diag route')
+
+  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/selftest',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const count = Math.min(12, Math.max(1, Number(url.searchParams.get('n')) || 5))
+      const started = Date.now()
+      const results = await Promise.all(Array.from({ length: count }, async (_unused, index) => {
+        const scope = 'selftest-' + started + '-' + index
+        const options = {
+          provider: PROVIDER,
+          model: 'deepseek-v4-flash-ascend',
+          sessionId: scope,
+          messages: [{ role: 'user', content: 'reply with the single word ok' }],
+          maxTokens: 16,
+          onDispatch: (keyId) => { assigned = keyId },
+        }
+        let assigned = null
+        let text = ''
+        try {
+          for await (const chunk of streamImpl(options)) {
+            if (chunk && chunk.type === 'text-delta') text += chunk.text
+          }
+          return { ok: true, key: assigned, text: text.slice(0, 40) }
+        } catch (error) {
+          return { ok: false, key: assigned, message: String(error && error.message || error).slice(0, 160) }
+        }
+      }))
+      const byKey = {}
+      for (const item of results) {
+        const name = item.key === null ? 'unknown' : item.key
+        byKey[name] = (byKey[name] || 0) + 1
+      }
+      json(response, { count, elapsedMs: Date.now() - started, byKey, results, state: pool.state() })
+    },
+  }), 'dsh-ustc-provider-manager: selftest route')
+
+  const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+  // Off-machine administration needs a secret the page cannot guess; absent it, remote
+  // callers are refused outright.
+  const adminToken = typeof config.adminToken === 'string' && config.adminToken.length >= 16 ? config.adminToken : null
+  const trustedHosts = new Set(Array.isArray(config.trustedHosts)
+    ? config.trustedHosts.map((value) => String(value).toLowerCase().replace(/^\[([^\]]+)\](:\d+)?$/, '[$1]').replace(/:\d+$/, ''))
+    : [])
+
+  function hostNameOf(header) {
+    if (typeof header !== 'string' || header === '') return ''
+    // IPv6 literals keep their brackets; strip only the port.
+    const withoutPort = header.startsWith('[')
+      ? header.slice(0, header.indexOf(']') + 1)
+      : header.split(':')[0]
+    return withoutPort.toLowerCase()
+  }
+
+  /**
+   * The carrier does not authenticate plugin routes, so the plugin does it: only
+   * loopback/configured hosts (DNS-rebinding defence), no null/cross-site origins,
+   * and writes must carry a header that a cross-origin page cannot set without a
+   * CORS preflight this plugin never grants.
+   */
+  /** True only for addresses that cannot be reached from another machine. */
+  function peerIsLoopback(request) {
+    const address = request && request.socket && typeof request.socket.remoteAddress === 'string'
+      ? request.socket.remoteAddress
+      : (request && typeof request.remoteAddress === 'string' ? request.remoteAddress : '')
+    if (address === '') return false
+    const plain = address.startsWith('::ffff:') ? address.slice(7) : address
+    return plain === '::1' || plain === '127.0.0.1' || plain.startsWith('127.')
+  }
+
+  function guardRequest(request, { write }) {
+    const host = hostNameOf(request.headers.host)
+    if (host === '' || (!LOOPBACK_HOSTS.has(host) && !trustedHosts.has(host))) return 'untrusted-host'
+    // A Host header is caller-controlled. Claiming "127.0.0.1" from another machine must
+    // never be enough: the socket peer decides whether this is a local caller.
+    if ((LOOPBACK_HOSTS.has(host) || trustedHosts.has(host)) && !peerIsLoopback(request)) {
+      const token = typeof request.headers['x-dsh-pool-token'] === 'string' ? request.headers['x-dsh-pool-token'] : ''
+      if (adminToken === null || token !== adminToken) return 'untrusted-peer'
+    }
+    const origin = request.headers.origin
+    if (origin === 'null') return 'null-origin'
+    if (typeof origin === 'string' && origin !== '') {
+      let parsedHost = ''
+      try { parsedHost = hostNameOf(new URL(origin).host) } catch { return 'bad-origin' }
+      if (parsedHost !== host) return 'cross-origin'
+    }
+    const site = String(request.headers['sec-fetch-site'] || '').toLowerCase()
+    if (site === 'cross-site') return 'cross-site'
+    if (write) {
+      const fromBrowser = typeof origin === 'string' && origin !== ''
+      // A browser page must prove intent with a header it cannot set without a
+      // preflight; a local tool (curl, no Origin) is already inside the trust boundary.
+      if (fromBrowser && request.headers['x-dsh-pool-write'] !== '1') return 'missing-write-header'
+      const type = String(request.headers['content-type'] || '')
+      if (!fromBrowser && request.method === 'POST' && !type.includes('application/json')) return 'content-type-required'
+    }
+    return null
+  }
+
+  function rejectGuard(response, reason) {
+    json(response, { ok: false, reason }, 403)
+  }
+
+  function debugDenied(request, response) {
+    const reason = guardRequest(request, { write: false })
+    if (reason !== null) { rejectGuard(response, reason); return true }
+    return false
+  }
+
+  const readBody = (request) => new Promise((resolve) => {
+    let raw = ''
+    let tooLarge = false
+    request.on('data', (chunk) => {
+      if (tooLarge) return
+      raw += chunk
+      // Count bytes: a 60k-character CJK label is 180 KB, not 60 KB.
+      if (Buffer.byteLength(raw, 'utf8') > 64_000) { tooLarge = true; raw = '' }
+    })
+    request.on('end', () => {
+      if (tooLarge) { resolve({ __tooLarge: true }); return }
+      try { resolve(JSON.parse(raw === '' ? '{}' : raw)) } catch { resolve(null) }
+    })
+    request.on('error', () => resolve(null))
+  })
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/ping2',
+    handler: (request, response) => json(response, { ok: true, build: 'v2' }),
+  }), 'dsh-ustc-provider-manager: ping2 route')
+
+  // Refs the profile's own providers declare: never unset those. This must be read from
+  // the config itself, not from the pool, or every pool ref looks "declared" and the
+  // legacy (pre-0.3) refs can never be cleaned up.
+  const discoveredRefs = declaredProviderRefs(ctx.get('configEditor'))
+
+  const credentialsApi = () => {
+    const credentials = ctx.get('credentials')
+    return credentials && typeof credentials.set === 'function' ? credentials : null
+  }
+
+  /** Remove a pool-owned secret; provider-owned refs are never touched. */
+  async function dropSecret(ref) {
+    // Keys added by 0.2.0 used USTC_<LABEL>_API_KEY. Those are pool-owned too, but a ref
+    // the profile also declares must never be removed from under a provider.
+    // Legacy refs predate the USTC_POOL_ namespace and may be declared by a provider in
+    // another profile that shares this credential store. Keep them unless nothing
+    // declares them anywhere we can see.
+    const legacyDeclaredHere = discoveredRefs.has(ref)
+    const legacyOwned = typeof ref === 'string' && /^USTC_(?!POOL_)[A-Z0-9_]+_API_KEY$/.test(ref)
+      && !legacyDeclaredHere
+      && !declaredProviderRefs(ctx.get('configEditor')).has(ref)
+    if (typeof ref !== 'string' || (!ref.startsWith(POOL_REF_PREFIX) && !legacyOwned)) return
+    const credentials = credentialsApi()
+    if (credentials === null) return
+    const remove = typeof credentials.unset === 'function' ? credentials.unset : null
+    if (remove === null) return
+    try {
+      await remove.call(credentials, ref)
+      orphanRefs.delete(ref)
+    } catch {
+      // The secret is still there: keep it visible so it can be cleaned up later.
+      noteOrphan(ref)
+    }
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/keys',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      if (request.method === 'GET') {
+        const states = new Map(pool.state().map((entry) => [entry.id, entry]))
+        json(response, {
+          keys: currentKeys().map((key) => Object.assign({}, key, { state: states.get(key.id) ?? null })),
+        })
+        return
+      }
+      if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
+      const writeReason = guardRequest(request, { write: true })
+        if (writeReason !== null) { rejectGuard(response, writeReason); return }
+      const body = await readBody(request)
+      if (body !== null && body.__tooLarge === true) { json(response, { ok: false, reason: 'body-too-large' }, 413); return }
+      if (body === null || typeof body.label !== 'string' || body.label.trim() === ''
+        || typeof body.secret !== 'string' || body.secret.trim() === '') {
+        json(response, { ok: false, reason: 'label-and-secret-required' })
+        return
+      }
+      const label = normalizeLabel(body.label)
+      if (label === '') { json(response, { ok: false, reason: 'label-and-secret-required' }); return }
+      const id = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || ('key-' + Date.now())
+      if (pool.keys.some((key) => key.id === id)) { json(response, { ok: false, reason: 'duplicate-id' }); return }
+      const ref = refFor(label)
+      // Check before writing: a collision would silently rotate another key's secret.
+      if (currentKeys().some((key) => key.credential === ref)) {
+        json(response, { ok: false, reason: 'credential-name-in-use' })
+        return
+      }
+      const credentials = credentialsApi()
+      if (credentials === null) { json(response, { ok: false, reason: 'credentials-unavailable' }); return }
+      // Best effort: another instance may already hold this ref. describe() is optional
+      // in the credential contract, so absence of the API must not block the write.
+      if (typeof credentials.describe === 'function') {
+        try {
+          const existing = await credentials.describe(ref)
+          // The real contract is { configured, source, writable, masked }; earlier
+          // shapes ({value}/{exists}) are kept as fallbacks so a stub still works.
+          const occupied = existing === null || existing === undefined
+            ? false
+            : (existing.configured === true
+              || existing.exists === true
+              || (typeof existing === 'string' && existing !== '')
+              || (typeof existing.value === 'string' && existing.value !== ''))
+          // Overwriting is only safe for a secret this process saw stranded; "no key in
+          // this profile references it" is not proof, because another profile with the
+          // same $DSH_HOME shares the credential store.
+          if (occupied && !orphanRefs.has(ref)) {
+            json(response, { ok: false, reason: 'credential-name-in-use' })
+            return
+          }
+          if (occupied) orphanRefs.delete(ref)
+        } catch { /* describe may throw for a missing ref */ }
+      }
+      try {
+        await credentials.set(ref, body.secret.trim())
+      } catch (error) {
+        json(response, { ok: false, reason: 'credential-write-failed: ' + scrub(String(error && error.message || error)).slice(0, 120) })
+        return
+      }
+      noteOrphan(ref)
+      const saved = await persistKeys((base) => base.concat([{ id, label, credential: ref }]))
+      if (!saved.ok) {
+        // Another writer may have won this ref between our set and our failed write;
+        // deleting then would strand the winner's key without a secret.
+        const claimed = (saved.next ?? []).some((key) => key && key.credential === ref)
+          || currentKeys().some((key) => key.credential === ref)
+          // The pool can lag the committed config; the disk is the tie-breaker.
+          || refIsPersisted(ref)
+        if (!claimed) await dropSecret(ref)
+        pool.configure(currentKeys())
+        json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown') })
+        return
+      }
+      orphanRefs.delete(ref)
+      pool.configure(saved.next ?? currentKeys().concat([{ id, label, credential: ref }]))
+      note({ kind: 'key-added', id, ref })
+      json(response, { ok: true, id, ref, persisted: true, keys: currentKeys() })
+    },
+  }), 'dsh-ustc-provider-manager: keys route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/key',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const id = url.searchParams.get('id')
+      if (id === null) { json(response, { ok: false, reason: 'id-required' }); return }
+      if (request.method === 'DELETE') {
+        const writeReason = guardRequest(request, { write: true })
+        if (writeReason !== null) { rejectGuard(response, writeReason); return }
+        const removed = currentKeys().find((key) => key.id === id)
+        if (removed === undefined) { json(response, { ok: false, reason: 'unknown-id' }); return }
+        const saved = await persistKeys((base) => base.filter((key) => key.id !== id))
+        if (!saved.ok) {
+          json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown'), keys: currentKeys() })
+          return
+        }
+        // Only drop the secret when no other key still points at it.
+        if (!currentKeys().some((key) => key.id !== id && key.credential === removed.credential)) {
+          await dropSecret(removed.credential)
+        }
+        pool.configure(saved.next ?? currentKeys().filter((key) => key.id !== id))
+        note({ kind: 'key-removed', id })
+        json(response, { ok: true, keys: currentKeys() })
+        return
+      }
+      if (request.method === 'POST') {
+        const writeReason = guardRequest(request, { write: true })
+        if (writeReason !== null) { rejectGuard(response, writeReason); return }
+        const body = await readBody(request)
+        if (body !== null && body.__tooLarge === true) { json(response, { ok: false, reason: 'body-too-large' }, 413); return }
+        if (body === null || typeof body.enabled !== 'boolean') {
+          json(response, { ok: false, reason: 'enabled-boolean-required' })
+          return
+        }
+        if (!currentKeys().some((key) => key.id === id)) { json(response, { ok: false, reason: 'unknown-id' }); return }
+        const saved = await persistKeys((base) => base.map((key) => (key.id === id ? Object.assign({}, key, { enabled: body.enabled }) : key)))
+        if (!saved.ok) {
+          json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown'), keys: currentKeys() })
+          return
+        }
+        pool.configure(saved.next ?? currentKeys().map((key) => (key.id === id ? Object.assign({}, key, { enabled: body.enabled }) : key)))
+        json(response, { ok: true, keys: currentKeys() })
+        return
+      }
+      response.writeHead(405); response.end()
+    },
+  }), 'dsh-ustc-provider-manager: key route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/state',
+    handler: (request, response) => {
+      if (debugDenied(request, response)) return
+      json(response, {
+      provider: PROVIDER,
+      baseURL,
+      keys: pool.state(),
+      fuse: {
+        failures: fuse.failures,
+        threshold: fuse.threshold,
+        trippedAt: fuse.trippedAt,
+        // During a half-open probe the pool still rejects everyone else, so the UI
+        // must not claim "healthy" just because the cooldown elapsed.
+        blocked: fuseBlocked() || fuse.probeAt !== 0,
+        probing: fuse.probeAt !== 0,
+        stage: fuseStage(),
+        retryAfterMs: fuseBlocked() ? Math.max(0, (fuse.trippedAt + fuse.cooldownMs) - Date.now()) : 0,
+        lastCode: fuse.lastCode ?? null,
+      },
+      admission: pool.lastAdmission ?? null,
+      migration: pool.lastMigration == null ? null : {
+        from: pool.lastMigration.from ?? null,
+        to: pool.lastMigration.to ?? null,
+        reason: pool.lastMigration.reason ?? null,
+        ttwMs: Number.isFinite(pool.lastMigration.ttwMs) ? pool.lastMigration.ttwMs : null,
+        ratio: Number.isFinite(pool.lastMigration.ratio) ? pool.lastMigration.ratio : null,
+        at: pool.lastMigration.at,
+      },
+      stickySize: pool.sticky.size,
+      budgetPoll: budgetPollState,
+      // Secrets nobody references: visible so they can be cleaned up, never silent.
+      orphans: [...orphanRefs],
+      log: log.slice(-40).map((entry) => {
+        if (entry === null || typeof entry !== 'object') return entry
+        const safe = Object.assign({}, entry, { message: typeof entry.message === 'string' ? scrub(entry.message) : entry.message })
+        delete safe.scope
+        delete safe.purpose
+        return safe
+      }),
+      })
+    },
+  }), 'dsh-ustc-provider-manager: state route')
+}

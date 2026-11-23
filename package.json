@@ -1,0 +1,47 @@
+{
+  "name": "dsh-ustc-provider-manager",
+  "version": "0.4.45",
+  "private": false,
+  "type": "module",
+  "description": "USTC key pool: one model provider fronting N API keys with concurrency-aware load balancing.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "pool.js",
+    "upstream.js",
+    "client.js",
+    "cordis.patch.yml",
+    "docs-policy.md",
+    "docs-matrix.md",
+    "README.md",
+    "LICENSE",
+    "scripts",
+    "version.js"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "llm",
+    "load-balancer",
+    "ustc"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Awenforever/dsh-ustc-provider-manager.git"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

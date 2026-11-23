@@ -1,0 +1,72 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { apply } from '../index.js'
+
+// The runtime validates every adapter reply and throws LlmError on a shape it does not
+// accept, so a passing boot does not prove the contract. These mirror the checks read
+// out of app.asar (dsh-llm/lib/index.js: registerAdapter / listModels / normalizeModelInfo).
+
+function stubContext(rows) {
+  const routes = new Map(), adapters = new Map(), effects = [], credentials = new Map()
+  const services = {
+    webServer: { port: 12345, register(route) { routes.set(route.path, route); return () => routes.delete(route.path) } },
+    credentials: {
+      async resolve(ref) { return credentials.has(ref) ? { value: credentials.get(ref), source: 'test' } : undefined },
+      async set(ref, v) { credentials.set(ref, v) },
+      async unset(ref) { credentials.delete(ref) },
+      async describe(ref) { return { configured: credentials.has(ref) } },
+    },
+    configEditor: {
+      configuration() { return rows },
+      async edit(entry, change) { entry.options.config = change(entry.options.config ?? {}) },
+    },
+    llm: { registerAdapter(ids, adapter) { for (const id of ids) adapters.set(id, adapter); return { replace() {} } } },
+  }
+  return { routes, adapters, credentials, llm: services.llm, webServer: services.webServer,
+    credentials: services.credentials, configEditor: services.configEditor,
+    get(n) { return services[n] }, effect(fn) { const d = fn(); if (typeof d === 'function') effects.push(d); return d },
+    on() {}, __exposePool: true, disposeAll() { for (const d of effects.splice(0)) { try { d() } catch {} } } }
+}
+
+const ROWS = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+  override: { providers: { 'ustc-api': { displayName: 'api', baseURL: 'https://api.test/', apiKeyEnv: 'USTC_API_API_KEY' } } } }]
+
+test('the adapter passes the runtime validators', async () => {
+  const ctx = stubContext(ROWS)
+  ctx.credentials.set('USTC_API_API_KEY', 'sk-api')
+  apply(ctx, { keys: [{ id: 'api', label: 'api', credential: 'USTC_API_API_KEY' }], managed: true })
+  const adapter = ctx.adapters.get('ustc-lb')
+  // registerAdapter: id is preserved and the name is non-empty.
+  const info = adapter.providerInfo('ustc-lb')
+  assert.equal(info.id, 'ustc-lb')
+  assert.ok(typeof info.name === 'string' && info.name.length > 0)
+  // providerRetryPolicy must be a flat resolved policy.
+  const policy = adapter.providerRetryPolicy('ustc-lb')
+  assert.equal(typeof policy.mode, 'string')
+  assert.equal(typeof policy.maxRetries, 'number')
+  assert.ok(Array.isArray(policy.retryableCodes))
+  assert.equal(typeof policy.initialDelayMs, 'number')
+  assert.equal(typeof policy.maxDelayMs, 'number')
+  assert.equal(typeof policy.jitterRatio, 'number')
+  // listModels: every entry names this provider, with id/name/description and a context.
+  const models = await adapter.listModels('ustc-lb')
+  assert.ok(models.length > 0)
+  for (const model of models) {
+    assert.equal(model.provider, 'ustc-lb')
+    assert.ok(typeof model.id === 'string' && model.id.length > 0)
+    assert.ok(typeof model.name === 'string' && model.name.length > 0)
+    assert.notEqual(model.description, '')
+    assert.ok(model.context && model.context.contextWindow > 0)
+  }
+  // resolveModel: the same shape, for an id the catalog has never heard of.
+  for (const id of ['deepseek-flash', 'a-model-added-yesterday']) {
+    const resolved = await adapter.resolveModel('ustc-lb', id)
+    assert.equal(resolved.provider, 'ustc-lb')
+    assert.equal(resolved.id, id)
+  }
+  // prepareCall: { model, stream(options) }.
+  const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+  assert.equal(prepared.model.id, 'deepseek-flash')
+  assert.equal(typeof prepared.stream, 'function')
+  ctx.disposeAll()
+})

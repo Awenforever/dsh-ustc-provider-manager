@@ -1,0 +1,455 @@
+# 审计账本（发现 → 裁决 → 证据）
+
+> 每一轮审计的发现都在这里留痕：修了、接受为取舍、或驳回并给理由。行号会漂移，以问题描述与测试名为准。
+
+## 第一轮（2026-11-22）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 新 key 从未观测额度被判 fresh | 高 | 修 | `makeKey` 初始化 + `Number.isFinite`；test: "a never-observed budget is unknown" |
+| `/hold` 传对象给 release → 槽位泄漏 | 高 | 修 | 实测 hold 3 → inflight 3 → 0 |
+| `/rawtest` 不释放槽位 | 高 | 修 | finally release；实测 inflight 0 |
+| 熔断探针异常结束永久卡住 | 高 | 修 | 外层 try/finally；生成器 return 也覆盖 |
+| 重试固定 4 轮，第 5+ 把 key 用不上 | 高 | 修 | 轮数=池大小 + exclude；test: "exclusion set" |
+| 截断流被当正常完成 | 中 | 修 | sawFinish/sawDone；MALFORMED_RESPONSE |
+| 预算轮询用 apply 期快照 | 中 | 修 | 改 `pool.keys` |
+| 一次请求内多次失败计入熔断 | 中 | 修 | 整轮耗尽记一次 |
+| `currentKeys()` 丢字段 | 中 | 修 | 保留 weight/concurrency/rpm |
+| 持久化失败仍回 ok | 中 | 修 | 回 ok:false + 回滚内存 |
+| 坏 JSON 静默启用 key | 中 | 修 | 只接受布尔 |
+| 非 ASCII label 撞 ref | 中 | 修 | 添加前查占用 |
+| 调试路由无鉴权 | 中 | 修 | 默认关闭，`debug: true`；实测 404/200 |
+| 忙碌丢粘性 | 中 | 修 | 借用 + release 后回原 key |
+| 三窗口共用 burnRate | 中 | 修 | 每窗口独立 rate |
+| 陈旧预算的墙不失效 | 中 | 修 | 只认新鲜观测 |
+| **block index 恒为 0** | 高 | 修 | 每块独立 index；contract test 用真实装配语义 |
+| **FinishReason 用字符串** | 高 | 修 | 改对象 `{kind}`；从 asar 核实 |
+| **TokenUsage 字段名错** | 高 | 修 | inputTokens/outputTokens；实测 UI 显示 57.4K tok |
+| **assistant tool_calls / tool_call_id 丢失** | 高 | 修 | buildBody 重建；两段式回传 200 + 真实 UI 2 步 |
+| 无空闲超时 | 高 | 修 | 90s idle → TIMEOUT（可重试） |
+| 上下文超限未映射 | 中 | 修 | 宽正则 → CONTEXT_WINDOW_EXCEEDED |
+| 空响应当成功 | 中 | 修 | EMPTY_RESPONSE |
+| 网络错误也冷却 key | 中 | 修 | 仅 key-scoped 冷却 |
+| 全冷却仍等满队列 | 中 | 修 | soonestRecovery 预检 |
+
+## 第二轮
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| inputTokens 把缓存算进未缓存 → 双计、过早压缩 | 高 | 修 | 减去 cached；test: usage maps |
+| 粘性重试落回刚失败的 key | 高 | 修 | exclude 检查 + promote；test: "retry exclusion…" |
+| 空闲超时被当 ABORTED | 高 | 修 | timedOut → TIMEOUT |
+| 附加重试策略缺失 → DSH 再重试 5 轮 | 中 | 修 | 返回扁平策略 maxRetries 1 |
+| 借用绕过 tier → 借到已撞墙 key | 中 | 修 | 先从 tier 借；test: "borrow never takes a walled key" |
+| rpm>512 时本地限流失效 | 中 | 修 | 去掉硬编码 512 截断 |
+| sticky 按插入序驱逐 | 中 | 修 | 命中刷新（LRU） |
+| 排队非 FIFO，早到者饿死 | 中 | 修（近似） | 票号优先 + 短轮询；未做 release 唤醒 |
+| EOF 尾帧 [DONE] 不置 sawDone | 中 | 修 | 尾帧解析同样置位 |
+| in-band error 缺 status 默认 500 | 中 | 修 | 按 code/message 分类，缺省 INVALID_REQUEST |
+| 上下文正则过窄 | 中 | 修 | 覆盖 context_length_exceeded / prompt too long |
+| 聚合错误丢 status/Retry-After | 中 | 修 | 透传 lastError.failure |
+| 单 key 池永远用不到排队窗口 | 中 | 修 | 允许一次补充 pass |
+| 并行 tool_calls 无 index 时按 position 合并 | 中 | 修 | 按 id/name 分组 |
+| Retry-After: 0 使 failure 被丢弃 | 低 | 修 | 只接受 >0 |
+| tool-call block-end name 可能 null | 低 | 修 | `?? ''` |
+| listModels 与 resolveModel 字段形状不一致 | 低 | 修 | 两种形状都提供 |
+| total_tokens=null 变 0 | 低 | 修 | typeof number |
+| onDispatch 不是契约字段 | 低 | 驳回 | 这是我们自己传给 `streamImpl` 的内部选项，byKey 实测正常 |
+| release 无租约：删 key 后重加会超并发 | 低 | 接受 | 管理操作期间的在飞请求；记为已知边界 |
+| 熔断阈值全局 5 次 | 低 | 接受 | 仅在整轮耗尽计数；配合 60s 半开 |
+
+## 已知取舍
+
+1. 排队是**轮询 + 票号优先**，不是 release 唤醒：吞吐比理想 FIFO 低，但实现无锁、不会死锁。
+2. 粘性表 512 上限、LRU 驱逐；会话结束不主动 unbind（靠驱逐）。
+3. 冷却只对 key 相关错误；网络/5xx 不冷却 key（避免闲置容量）。
+4. 熔断是全局的：整轮失败 5 次后停 60s，再放一个探针。
+
+
+## 第三轮（2026-11-22，v0.4.3）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **排队取消后票号不出队 → 号池永久卡死** | 高 | 修 | 票号 finally 出队 + 队首轮转；子 agent 的 repro 从"后续请求全部 NO_KEY 20s"变为 1–56ms 成功 |
+| 设置页消息渲染取 `message.text` 而写入字符串 → 空红块 | 高 | 修 | 全部改 kinded；实测空表单提示"名称和 API Key 都不能为空"可见 |
+| 状态列把 busy/rpm/disabled 显示为"可用" | 高 | 修 | 覆盖全枚举（已停用/并发已满/触发限速/冷却中/撞墙） |
+| 浅色主题彩色文字对比度 2.2:1 | 高 | 修 | 名字改中性色，压力移到独立徽标（颜色+文字+数字） |
+| 半开探测期 UI 显示未熔断 | 中 | 修 | `blocked = cooldown || probing`，UI 分 pass/probing/blocked |
+| 三窗口/绑定/借用/粘性不可见 | 中 | 修 | /state 增 admission/migration/stickySize；表格显示 `3h 62% · 12h 88% · 24h 95%*` |
+| /keys O(n²) + client 重复拉 /state | 中 | 修 | 单次 state Map；JSON 去缩进 |
+| 无乱序守卫 / 部分失败连带丢弃 | 中 | 修 | seq + alive 守卫；两请求各自 catch |
+| 可访问性缺失（无 label/aria-live/scope） | 中 | 修 | label+aria-label+role=status+th scope+autoComplete |
+| 缓存重放样本被当零消耗 → TTW 虚高 | 中 | 修 | stale 样本跳过，不推进 observedAt |
+| resetting 窗口 used=null 被丢弃 → 假墙 | 中 | 修 | 视为清零；resetAt 用 Date.parse（兼容 +08:00/+00:00） |
+| 恢复预检用 min(cooldown,rpm) | 中 | 修 | 改 max；且只在真正 rpm 满时才计入 |
+| dt<1s 样本推进 observedAt | 低 | 修 | 跳过且不推进 |
+| 删除无 pending、双击重复 DELETE | 低 | 修 | pendingId 禁用 + 文案 |
+| 卡片用 id 而非 label；无过期提示 | 低 | 修 | 用 label；失败显示"数据过期"并降透明度 |
+
+
+## 第四轮（2026-11-22，v0.4.7）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 写路由无鉴权；Origin:null 放行；无 Host 白名单（DNS rebinding） | 高 | 修 | Host 白名单（loopback + trustedHosts）+ 拒绝 null/cross-site；浏览器写需 `x-dsh-pool-write`（强制预检），本机无 Origin 的 JSON 放行 |
+| 凭据可被跨实例覆盖 | 中 | 修（尽力） | `credentials.describe` 占用检查；跨进程并发仍记录为已知边界 |
+| 上游错误体回显密钥（仅 scrub sk-/Bearer） | 中 | 修 | 记住已解析密钥按值替换 + `ustc-` 模式；/state 不再含 scope/purpose |
+| debug 路由 GET 可触发副作用 | 中 | 修 | 所有处理器统一 Host/Origin/Sec-Fetch-Site 门禁；本机无 Origin 的 GET 仍可用于测试 |
+| body 上限按字符数 | 低 | 修 | 改 `Buffer.byteLength`；标签限 64 字符 |
+| label 未规范化（RLO/控制符/NFC-NFD） | 低 | 修 | NFC + 剥 Cc/Cf + 截断；实测 RLO 被剥离、NFC/NFD 归一 |
+| DELETE 无体不过门 | 低 | 修 | 统一写入门（浏览器需头，本机 JSON/无体放行） |
+| **首次管理操作会丢掉自举来的 key** | 高 | 修 | persistKeys 以 live pool 为基底，返回写入结果并 configure；实测 add→4 把、delete→3 把 |
+
+
+### 第四轮补记：故障恢复（v0.4.8）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| finish 后 RST 被当可重试 TRANSPORT → 完整回答被丢弃重放 | 高 | 修 | postStream 记 sawFinish；其后读错误按正常收尾。单测：finish 帧后 error → 不抛、sawFinish=true |
+| 200 非 SSE 归 INVALID_REQUEST（不换 key） | 高 | 修 | 改 SERVER（可重试）。单测：200 text/html → code SERVER |
+| 凭据服务抛错被当 MISSING_CREDENTIAL 冷却 10 分钟 | 高 | 修 | 区分 TRANSPORT（可重试、不冷却）与缺失 |
+| 凭据 resolve 挂起 → 槽位永久占用 | 高 | 修 | 5s 超时 + abort 竞速 |
+| 探针卡住 → 全池永久 LB_TRIPPED | 高 | 修 | 首个块即结算成功 + 120s 探针租约 |
+| 探针失败不分类（abort 也重置冷却） | 中 | 修 | 仅真实失败 settle；ABORTED/INVALID_REQUEST 中立释放 |
+| maxDelayMs 8s < 默认冷却 60s → 运行时不重试 | 中 | 修 | 抬到 60s |
+| LB_TRIPPED 不可重试 | 中 | 修 | 加入 retryableCodes + providerRetryAfterMs |
+| 饱和超时抛 NO_KEY（不可重试） | 中 | 修 | 改 RATE_LIMIT + 剩余等待 |
+| 恢复等待不响应 abort | 中 | 修 | sleepWithAbort |
+| quota 轮询无超时/单飞 | 中 | 修 | 5s AbortSignal + in-flight 去重 |
+| 空响应先发 usage 再重试 → 双计 | 中低 | 修 | 移除失败尝试的 usage 帧 |
+| 空池抛 TRANSPORT | 低 | 修 | 提前 NO_KEY |
+
+
+### 第四轮补记：模型与请求选项（v0.4.9）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 目录硬编码，官方指南的 deepseek-flash → UNKNOWN_MODEL | 高 | 修 | 目录补 deepseek-flash（393216/32768）；未知 id 不再拒绝，返回通用模型信息。实测 deepseek-flash ok，no-such-model 也能发出请求 |
+| 默认 maxTokens 8192 偏低 | 中 | 部分修 | deepseek-flash 用 32768；-ascend 真实上限未知，保持 8192 并在 README 说明 |
+| content_filter 无正文时先被 EMPTY_RESPONSE 拦截 → 反复重试 | 中 | 修 | 先按 finish_reason 分类（CONTENT_REFUSED 不可重试），未知 finish 值报 INVALID_RESPONSE |
+| 非法 max_tokens 原样发送 | 中 | 修 | 仅转发正安全整数并封顶；单测覆盖 0/-1/1.5/NaN/Infinity/string |
+| details.cached_tokens=0 吞掉顶层命中 | 低 | 修 | 取两者非零最大值；单测覆盖 |
+| 仅声明 text，图片被替换为占位 | 中 | 接受（记录） | 未验证 -ascend 是否收图；README 标注当前为纯文本能力 |
+
+
+### 第四轮补记：生命周期（v0.4.11）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 额度轮询无超时/单飞/dispose abort | 低 | 已修（0.4.8） | 5s AbortSignal + in-flight 去重 |
+| 预算窗口 id 永不清理，可被对端撑大 | 低 | 修 | 超过 5×freshMs 未更新的窗口自动删除；单测覆盖 |
+| 无 signal 的流每请求残留 1 个 idle timer | 未验证 | 复核 | postStream 外层 finally 会 clearTimeout；凭据守卫 timer 也已 finally 清理。保留为观察项 |
+| 客户端热重载槽位是否重复 | 未验证 | 接受（低风险） | 依赖宿主 slot 生命周期；后续 E2E 观察 |
+| apply/dispose ×100 | — | 无问题 | 路由/adapter/effects/interval 归零，堆增量 ≈0B/cycle |
+| 300 流 + abort | — | 无问题 | abort 监听恒 0、dispose 后 timer 0、inflight 0 |
+| sticky 10k / rpm 1000 / log 200 | — | 无问题 | 上限均生效 |
+
+
+## 第五轮（v0.4.13）
+
+### 可观测性
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 探针 finally 引用块外 lastError → ReferenceError，探针不结算 | 高 | 修 | lastError 提到 try 外；finally 再包 try/catch + probe-settled 日志 |
+| 非 key 级失败不写 lastError；对象无 code/message、成功后不清 | 中 | 修 | 每次 attempt-failed 写 {code,status,message,at}；成功清除；/state 可见 |
+| /state 未过守卫（DNS rebinding / 跨站可读） | 中低 | 修 | 实测 normal 200 / cross-origin 403 / hostile-host 403；/keys 同样 |
+| 额度轮询失败静默、无状态 | 中 | 修 | /state 增加 budgetPoll{at,ok,reason,keys}；失败写日志 |
+| 熔断阶段不可读 | 中低 | 修 | fuse.stage(pass/blocked/armed/probe) + retryAfterMs + lastCode |
+| 日志无请求关联 id、无完成事件 | 中 | 修 | 每请求 rid；dispatch/attempt-failed/served 带 rid；新增 served(key,elapsedMs) |
+| migration 泄露 scope、UI 不渲染 | 低 | 修 | /state 去 scope；UI 显示"最近迁移 from → reason" |
+| 每 30s budgets 心跳冲掉故障证据 | 低 | 修 | 仅在数值变化时记 budget 日志 |
+| 抛给 runtime 的 error.message/failure.message 未 scrub | 中低 | 修 | 统一 scrub 后再抛 |
+| 卡片只按并发着色，冷却/撞墙与空闲同灰 | 中低 | 修 | dot/border 用 statusColor（冷却琥珀/撞墙红/停用灰）；冷却显示剩余秒 |
+
+**本轮自己引入并修掉的两个回归**：`_request` 参数改名后部分路由体仍引用旧名（tooltest 空响应）；`/state` 单表达式 handler 漏守卫且 `lastMigration === null` 对 undefined 抛错（400）。
+
+### 第五轮：与直连一致性（v0.4.14）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 只有 [DONE]、无 finish_reason 时号池静默成功，直连报错 | 高 | 修 | 必须有 sawFinish，否则 STREAM_CLOSED（可重试） |
+| legacy finish_reason end/function_call 被判 INVALID_RESPONSE | 中 | 修 | 与直连同样映射为 stop / tool-calls |
+| 空闲超时 90s vs 直连 300s | 中 | 修 | 默认改 300s |
+| 已出字节后 in-band error 直接抛，runtime 无法重试 | 中 | 修 | 改为 finish{kind:error,failure} + 先发 usage |
+| content_filter/空响应前不发 usage | 中 | 修 | 先 yield 真实 usage 再报错 |
+| 忽略 cache_write_tokens | 低 | 修 | input = prompt - cached - write，并映射 cacheWriteTokens |
+| 不认 reasoning_text | 低 | 修 | 三字段候选 |
+| 多行 data: 被逐行解析丢弃 | 低 | 修 | 同事件多行拼接后再 parse |
+| 缺 completion_tokens 时整帧丢弃 | 低 | 修 | 缺省按 0；单测改为断言保留 |
+| tool arguments 非法 JSON 直接交给 runtime | 低 | 修 | finish 前校验（length 除外），非法 -> MALFORMED_RESPONSE 且先发 usage |
+
+### 第五轮：升级与回滚（v0.4.17）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 回滚脚本只改第一条 agent-default-model（DSH 是 last-wins），且忽略 home 层 | 高 | 修 | 取最高优先级（home 优先、文件内最后一块），改后重读校验；夹具实测 home 与 profile 均落到目标 provider |
+| 不传 -Model 时强行改写 model | 高 | 修 | 仅显式 -Model 才改；夹具实测 model 保持 deepseek-flash |
+| credentials.describe 契约不符（真实返回 {configured,...}）→ 占用检查形同虚设 | 高 | 修 | 认 configured===true，保留旧形状兜底 |
+| 忽略 DSH_HOME | 中 | 修 | 优先 $env:DSH_HOME，否则 ~/.dsh |
+| -Profile 传错时 exit 0 假成功 | 中 | 修 | 不存在 → exit 3；支持 profile 名或路径 |
+| 批量遇错即停、已改项不回滚 | 中 | 修 | 逐项 try/catch + 每项写前备份、校验失败即恢复；汇总；有失败 exit 6 |
+| README 凭据名与实现不一致 | 中 | 修 | 改为 USTC_POOL_<NAME>_API_KEY，并说明旧 ref 沿用 |
+| README 无升级步骤；tarball 覆盖安装不更新 node_modules | 中 | 修 | 增加 remove + add 步骤与版本核对提示 |
+| 0.2.0 的旧 ref 删除后不清理 | 低 | 修 | 记录 profile 自有 ref；旧式 pool ref 也 unset，但绝不删 provider 的 |
+| README 重启文案与脚本不一致 | 低 | 修 | 统一为"下次 reconcile 生效，宿主要求时才重启" |
+
+### 第五轮：新代码状态机（v0.4.18）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 只认 window.stale/cache，真实 quota 给 key 级 ok:false/stale + window state:stale/source:cache → 缓存放行 | 中 | 修 | 同时看 entry.stale/entry.ok/window.state(stale|cache)/window.source；resetting 不被当 stale |
+| probe 租约无 token，过期回收后旧探针迟到结算会改写新租约 | 中 | 修 | enterFuse 返回 {kind,token}；settleProbe 校验 token 与 generation；回收时递增 generation |
+| discovered label 未归一（旧 profile 的 displayName 可含 RLO） | 低 | 修 | 走同一 normalizeLabel；补 U+061C/U+FEFF/U+E0000–E007F |
+| trustedHosts 配 host:port 时不匹配 | 低 | 修 | 配置值去端口归一；README 增补 Remote access 段 |
+| 同毫秒样本 dt=0 逃过跳过，伪造 rate 与 near-wall | 低 | 修 | 条件改 dt<1000；单测覆盖 |
+
+## 停止条件（2026-11-22 用户指令）
+
+持续启动新的审计轮次，直到**连续三轮**都没有高危（High）发现为止。每轮：4 个不同角度的子 agent → 我逐条裁决（修/接受/驳回并给理由）→ 修复 → 回归 → 记账。
+
+计数规则：某轮若出现 ≥1 个高危，连续计数归零，下一轮重新开始计。
+
+当前进度：
+- 第一轮：有高危
+- 第二轮：有高危
+- 第三轮：有高危
+- 第四轮：有高危
+- 第五轮：有高危
+- 连续无高危轮次：0 / 3
+
+### 第六轮（进行中，v0.4.20）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 借用成功后 `promote` 无条件改绑 → 会话永久离开缓存热 key（与第一轮"借用后回原 key"自相矛盾） | 中 | 修 | `claim()` 只在无绑定时才采用；借用/瞬时失败重试不改绑；单测覆盖 |
+| 非 key 级失败（TRANSPORT/SERVER）重试成功也改绑 | 中 | 修 | 同上（绑定仍在 → 不 claim） |
+| 同会话并发借用各自 promote，绑定抖动产生多份冷缓存 | 低 | 修 | `claim` 的 has-guard 使其幂等：第一个采用，其余保持 |
+| 上游 User-Agent 硬编码 0.4.4，落后包版本 | 低 | 修 | 新增 `version.js` 单一来源；meta 单测断言 package.json/client/UA 一致 |
+| README 回滚命令用相对路径，tarball 安装后不存在 | 低 | 修 | 注明先 cd 到插件目录并给出示例路径 |
+| **额度元数据 stale 的 key 被排到低一档 → 整天 served=0（每日额度清零即浪费）** | 中 | 修 | 新鲜度改为同负载下的 tie-break，不再是独立档位；实测 selftest 6→2/2/2，9→3/3/3 |
+| 发布包内容/版本一致性 | — | 无问题 | 11 files/44.6kB，含 scripts/README/LICENSE/version.js，无 test/旧 tgz；patch 为顶层数组 + insert |
+
+本轮目前无高危（r6-load2、r6-release2 明确"未发现高危"；r6-failure-drill、r6-regression 待回）。
+
+### 第六轮（v0.4.22）— 本轮判定：**有 2 个高危**
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **F1 catch 引用 try 内 `final` → ReferenceError；所有「已出字节后报错」路径失效**（[DONE] 无 finish、idle 超时、in-band error、content_filter、坏 tool args） | 高 | 修 | `final`/`usageYielded` 提到 try 外；坏 tool args 与 content_filter 直测路径已恢复 |
+| **F2 `discoverKeysFromConfig` 调 apply 内 `normalizeLabel` → 零配置自举必抛 ReferenceError，插件不注册**（存量 ustc-* 用户升级全挂） | 高 | 修 | 三个辅助函数提到模块级；新增 boot 单测（真 import + stub ctx，断言 adapter/routes/发现结果） |
+| F3 非重试错误直接 throw，未 scrub（上游 400 回显 key 进 runtime） | 中 | 修 | `scrubError()` 统一重抛副本 |
+| F4 未知 model id 仍被拒（与第四轮修复不符，替换未生效） | 中 | 修 | `exactInfo` 对未知 id 返回通用信息；单测断言 resolveModel/prepareCall 不再 reject |
+| F5 探针中性收尾分支无 token 校验，旧探针可清新租约 | 中 | 修 | 该分支同样校验 `gate.token === probeGeneration` |
+| F7 坏 tool args/content_filter 后 usage 双发 | 中低 | 修 | `usageYielded` 守卫，单 attempt 只发一次 |
+| 500/TIMEOUT 不归因 key → 坏 key 每次新会话都被首选 | 中高 | 修 | `pool.strike()`：同 key 3 次非 key 级失败后 60s 起冷却、最高 5min；成功清零 |
+| 200 非 SSE 且正文写 invalid api key 时不 rest 该 key | 中 | 修 | 按 body 分类（此前已加 inBandFailure；非 SSE 走 SERVER 并计入 strike） |
+| 整轮失败后无条件补一轮（soonest=0 也重打） | 中 | 修 | 仅当 0 < soonest ≤ queueTimeout 才补 |
+| quota 快照 HTTP 非 2xx 静默返回 | 中 | 修 | 置 `budgetPoll.ok=false` + 日志 + 10s 重试 |
+| MISSING_CREDENTIAL 一律 rest 600s，补回凭据仍被拒 | 中 | 修 | 改为 60s；且 resolve 成功即清冷却 |
+| 预算陈旧后不再认墙 → 95% 的 key 重新被首选（盲撞墙） | 中 | 修 | `fresh()` 在 resetAt 未过时仍认墙 |
+| 写失败也回 200+{ok:false}，客户端按状态码判错 → 绿色「已添加 undefined」 | 中 | 修 | fetchJson 同时检查 `body.ok === false`；新增 boot 测断言 ok:false |
+| budgetPoll 按 entry 数报成功，全 stale 也 ok | 低 | 修 | 按 fresh 样本数上报，全 stale 视为失败 |
+| 回滚脚本异常路径不还原备份 | 低 | 修 | 写入 try/catch 还原；异常路径兜底还原 |
+
+**连续无高危计数：0 / 3**（第六轮出现高危，重新计数）
+
+## 第七轮（进行中）
+
+### 真机验证：零配置自举（第六轮高危的实际用户路径）
+
+把 VM 的 `ustc-provider-manager` 配置改成 `keys: []`（无 `managed` 标记，等价于存量用户升级到新版本），重启后：
+
+```
+port=63195
+DISCOVERED=wmw->USTC_API_KEY, wjh->USTC1_API_KEY, lja->USTC_LJA_API_KEY
+selftest=3/3
+```
+
+即：0.4.22 上**自举恢复**，发现三把 key 并能正常出请求。这与第六轮的 `ReferenceError` 崩溃形成对照。
+
+### 测试卫生教训（本轮两次误判）
+
+最初两次想用正则把 `keys:` 改成 `[]`，但残留了列表项（`- id: wmw`）→ **YAML 非法 → DSH 根本没启动 → 无端口**，我一度读成"插件加载失败"。
+正确做法是整块替换（按 `^- ` 求块边界），并先等端口而不是固定 sleep。已固化为脚本 `zeroconf3.ps1` 的做法：**改配置文件前先确认块边界，改完验证宿主能起来**。
+
+### 第七轮（v0.4.24）
+
+已回两份（r7-upgrade-e2e、r7-crash）均未发现高危。
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 回滚脚本 $backup 跨迭代残留：第二个目标在备份前失败时，把上一个文件的备份写进当前文件（第六轮兜底引入） | 中高 | 修 | 循环首行重置，且仅当等于本文件期望备份名才还原；脚本整体重写 |
+| 旧 0.2.0 USTC_* ref 清理分支不可达（所有权集合把池内 ref 也算进去） | 中 | 修 | 所有权改用 profile 声明集合 declaredProviderRefs()，独立扫描配置行 |
+| provider 未声明按单文件判断，跨层声明被误判导致回滚静默不生效 | 中低 | 修 | 先扫全部 targets 再判断 |
+| 每次改配置整实例重启，冷却/墙/strike/sticky/inflight/fuse 全清（加一把 key 就把节流中的 key 放回） | 中 | 修 | 池改为模块级 sharedPools 按 baseURL 复用；单测断言重启后 cooldown 与 sticky 仍在 |
+| onRateLimited 覆盖 lastError，冷却期看不出原因 | 低 | 修 | 合并而非替换 |
+| 孤儿凭据（secret 已写、配置未写；或删 key 时 unset 失败）无清理入口 | 中 | 待办 | 计划 /state.orphans + 重试时视为可覆盖 |
+
+### 第七轮 r7-quota-coupling（未发现高危）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 无请求时把 key 名涂灰（原为主色）→ 装号池后卡片常态变色，违背「卡片 UI 不变」 | 中低 | 修 | idle/disabled 返回 null 保持主题色；实测 idle 三把全 rgb(15,17,21)，加压后 wmw 红/wjh 琥珀/lja 主题色 |
+| /state 失败只 return → 颜色与 tooltip 永久冻结 | 低 | 修 | 失败/畸形置 null，恢复原样 |
+| tooltip 硬编码中文 | 低 | 修 | 走 locale（concurrencyPressure） |
+| 额度插件版本三处不一致（PLUGIN_VERSION 1.2.9 vs 1.3.0） | 低 | 修 | 统一 1.3.1 + meta 单测断言三处一致 |
+| 号池只读 webServer.port、URL 硬编码 127.0.0.1 | 中低 | 修 | 用 webServer.protocol/host 拼 URL |
+| 10s 失败重试每次都写日志，挤掉熔断证据 | 中低 | 修 | 仅状态变化时 note |
+| 两个 ustc-* 指向同一 apiKeyEnv 时生成两把 key（并发/RPM 翻倍打同一物理 key） | 低 | 修 | 按 credential 去重 |
+| 非 Desktop 宿主上 quota 有 connection 栅栏 → 号池取额度 401 | 中 | 接受（记录） | 目标形态是桌面应用；若将来跑 headless 再改走 host service |
+| 两插件轮询放大（quota 缓存 8s < 号池 30s） | 低 | 接受（记录） | 并发已被 inFlight 去重，代价约 +2 次快照/分 |
+
+### 第七轮 r7-bugclass（未发现高危）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 跨 profile 汇总 provider 声明 → 任一 profile 声明就放行全部（我上轮修复的过度纠正） | 中高 | 修 | 改为 home 声明对全部 profile 有效、profile 声明只对自己有效；夹具 p1 声明/p2 未声明 → p1 改、p2 拒且 exit 6 |
+| 手拼 budget URL 不处理 IPv6（`http://::1:port` 非法） | 中低 | 修 | 用 webServer.getOrigin()，异常回退 127.0.0.1 |
+| 熔断器仍在 apply 内新建，重启即清零（与「状态要跨重启」矛盾） | 低 | 修 | sharedPools 存 {pool, fuse}，fuse 与池同寿命 |
+| limits 只增不减：删掉 concurrency/rpm 后仍沿用旧值 | 低 | 修 | 每次 apply 用 DEFAULT_LIMITS 重算（KeyPool.setLimits） |
+| sharedPools 全局按 baseURL 复用，同进程双实例会互相 configure | 低 | 接受（记录） | 桌面应用一进程一 profile；修复需可靠的 profile 身份，当前无法稳定取得 |
+
+**第七轮判定：四份均无高危 → 连续无高危 1 / 3**（v0.4.26）
+
+### 第八轮 r8-limits（未发现高危）+ 孤儿凭据修复（v0.4.28）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 凭据 resolve 成功即清冷却/strikes（我第六轮引入）→ strike 机制不可达；并发 resolve 会抹掉 429 冷却 | 中 | 修 | 仅当 lastError.code==MISSING_CREDENTIAL 时清冷却；成功路径才重置 strikes |
+| queueTimeoutMs 是每次尝试的预算，总排队 ≈ N× | 中低 | 修 | deadline 提到 streamImpl 顶层，按剩余预算传入 |
+| providerRetryAfterMs 超过宿主 maxDelayMs 会被直接放弃重试 | 中低 | 修 | retryReportCapMs() 读宿主策略并限幅；busy 不再复用 queueTimeoutMs |
+| onRateLimited 覆盖冷却，可缩短 strike 已得的更长冷却 | 低 | 修 | 取 max |
+| per-key concurrency/rpm 不校验（0 永久 busy、Infinity 无上限） | 低 | 修 | readCap() 规范化；state 暴露 rpm |
+| 排队 sleep 不监听 abort | 低 | 修 | 复用 sleepWithAbort |
+| 孤儿凭据不可见、无法清理 | 中 | 修 | 记录 orphanRefs 并在 /state.orphans 暴露；占用检查仅对「被引用」的 ref 报冲突 |
+
+### 第八轮判定：**有 1 个高危**（Host 当认证）→ 连续无高危计数归零（0/3）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **把可伪造的 Host 头当认证**：远程端自报 `Host: 127.0.0.1` 即可读/写管理 API | **高** | 修 | 权威判据改为 socket peer；非 loopback peer 需 `x-dsh-pool-token`。单测：LAN peer 伪造 loopback Host → 403 untrusted-peer |
+| 额度插件三条路由无任何栅栏（DNS rebinding 可读快照、取 token、触发更新） | 中高 | 修 | 复用同款门禁（Host 白名单 + peer 校验 + Origin）；VM 实测 evil Host → 403，loopback 快照 200 |
+| 并发 add 的 id/ref 唯一性检查非原子 | 中 | 待办（记录） | 需把检查移入 editor.edit；桌面单用户场景影响有限 |
+| scrub 漏 base64(key)、`/state` 回显 baseURL 中的 userinfo | 低 | 待办（记录） | 需同步替换 base64/base64url 并剥离 URL 凭据 |
+| 并行 tool_call 缺 index 时续帧全落到上一条（参数被拼坏） | 中 | 修 | 续帧按「仍打开的调用槽位顺序」派发；单测断言两次调用参数各自完整 |
+| 原样转发上游 total_tokens（网关漏算缓存时 DSH 整条拒绝 usage） | 低 | 修 | totalTokens 由四部分相加得出，不再信任上游 total |
+| 只读 `payload.usage`，漏 `choices[0].usage` | 低 | 修 | usage 候选帧两处都取 |
+| 缓存命中漏顶层 `cached_tokens` | 低 | 修 | 候选追加 usage.cached_tokens |
+
+第八轮四份：r8-limits / r8-stream / r8-docs 无高危；r8-security 1 高危（条件：webServer 非 loopback 暴露或经反代）。
+
+### 第九轮判定：**有 1 个高危**（排队死代码）→ 连续无高危计数归零（0/3）（v0.4.34）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **`queueDeadline` 算完没传给 `admitWithWait` → `null >= 0` 恒真，排队整段失效**（我今早加「每请求预算」时引入） | **高** | 修 | 传入第 4 参、循环改判 `budget`；新增回归测：占满唯一槽 250ms 后放行，断言请求确实等了 ≥180ms 并成功 |
+| 并发 add 的落败方回滚 `dropSecret` 不校验归属，删掉获胜方刚写的凭据 | 中高 | 修 | 删前确认无 key 引用该 ref |
+| 冷却期内的并发成功把 `lastError` 清空，/state 只剩 cooldownMs 没有原因 | 低 | 修 | 冷却未过期时保留 lastError |
+| `orphanRefs` 模块级 Set 只增不减（200 次失败 add → 200 条） | 低 | 修 | 上限 64 + FIFO 淘汰；dropSecret 失败也记入 |
+| `knownSecrets` 32 上限按 FIFO 驱逐、命中不重排、env 兜底值不入集合 | 低 | 修 | 改 LRU（命中重插）并提到 64 |
+| 30s 主轮询 + 10s 失败重试两个定时器叠加，失败态实际 8s 一次 | 低 | 修 | 单定时器自调度 + 指数退避（10s→300s） |
+| 额度卡 `__dshPanelDock` 缺席时每 250ms 自我重排，每秒 4 次永久唤醒 | 低 | 修 | 40 次后停止，后半段退避 2s |
+| `sharedPools` 按 baseURL 只增不删 | 低 | 修 | 上限 2 个，超限 LRU 淘汰 |
+| 调试路由 tooltest 依赖模型自愿发起工具调用，偶发误报失败 | — | 修 | 请求支持 `tool_choice`；首轮强制 required，第二轮换指令验证 tool 结果被接受（实测 3/3 `second=stop text=done`） |
+
+### 第九轮 r9-ux / r9-soak（均未发现高危）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 远程打开 Web 时管理 API 全 403，client 从不带 token，设置页永远「加载中…」+ 裸 code | 中 | 修 | guard 原因本地化（untrusted-peer → 「需设置 adminToken」）；client 支持 `window.__DSH_POOL_TOKEN__`；README 补 adminToken 说明 |
+| `/keys` 读取失败的红字在恢复后永不清除；`/state` 失败完全静默 | 中低 | 修 | 成功即清 readError；/state 失败显示「运行状态刷新失败，下面是最后一次成功值」；keys=null 区分「加载中」与「读取失败」 |
+| 全池冷却时行徽标仍写「空闲 0/8」，池级只有「熔断未触发」 | 中低 | 修 | 徽标改看 hardBlocked（显示「冷却中 59s」）；表头加「N/M 把可用 · 最近 Xs 恢复」 |
+| label 输入无 maxLength，服务端静默截 64 且回显内部 id | 低 | 修 | maxLength=64；成功提示改用保存后的 label |
+| 额度卡 `__dshPanelDock` 缺席时 250ms 永久重排 | 低 | 修（已在 1.3.3） | 40 次后停 + 2s 退避 |
+
+第九轮四份：r9-soak / r9-contract(待回) / r9-ux 无高危；r9-race 有 1 高危（排队死代码）→ 计数 0/3。
+
+### 第九轮 r9-contract（发现 1 高危）（v0.4.36）
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| adapter 缺 LlmAdapter 默认方法 imageRequestPricing / imageRequestTarget，宿主无 ?. 保护 -> 每个 pre-step 抛 TypeError；自动压缩失效、溢出无法恢复 | 高 | 修 | 补齐两个默认方法 + attributionHeaders()；boot 测断言三者存在且不抛 |
+| 流内 error 无数字 status 时 server_error/internal_error/overloaded 落 INVALID_REQUEST（不可重试） | 中 | 修 | 分类补 server/internal/overload/unavailable -> SERVER |
+| providerRetryPolicy() 漏传 provider，宿主抛 NO_ADAPTER，上限永远走兜底 | 低 | 修 | 传 PROVIDER |
+| 已出字节后 ABORTED 被包成 error 而非 aborted | 低 | 修 | 用 {kind:aborted,failure} |
+| reasoning_tokens > outputTokens 时宿主整条丢弃 usage | 低 | 修 | 超界省略该字段 |
+
+**第九轮判定：2 个高危（排队死代码、adapter 缺默认方法）-> 连续无高危计数 0/3**
+
+### 第十轮 r10-config（未发现高危，1 中高）v0.4.39
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **我上一轮放宽的孤儿覆盖检查，跨 profile 会静默改写别人的密钥**（同一 $DSH_HOME 共享凭据库） | 中高 | 修 | 只允许覆盖本进程记录过孤儿（orphanRefs）；否则 409。新增单测断言另一 profile 的 secret 不被改写 |
+| 删除 0.2.0 旧式 ref 只查本 profile 声明，可能打断别的 profile 的 provider | 中 | 修 | 删除前检查配置里所有 llm-* providers 声明，仍被声明的保留 |
+| 池配置在 home 层时 editor.edit 必抛，client 一律报「已回滚」无行动信息 → 增删停用永久失败 | 中 | 修 | 识别 overridden 错误并回 `config-overridden`；client 文案指向「把配置移到 profile 层」；README 增补 |
+| 回滚脚本：home 有模型行、provider 只在 profile 声明 → home 目标被拒且 profile 改动被 home 盖住，却仍打印 done | 中 | 修 | 按组合后的最终生效层校验；home 目标接受所选 profile 的声明（夹具 c5：两层都落到 ustc-flh） |
+| 回滚脚本：全文正则把额度卡兜底 providers 当成「已声明」→ 回滚指向未注册 provider | 中 | 修 | 改为缩进感知的解析（只认 llm-* 条目下 providers 的直接子键）；夹具 c2 正确拒绝（exit 6，文件未改） |
+| 回滚脚本：`- id: agent-default-model  # 注释` 解析不到就 skip + exit 0 | 中低 | 修 | 容忍行尾注释；文件里有该 id 却解析不出块 → 判失败（夹具 c4 正确改到 ustc-flh） |
+
+### 第十轮 r10-hostcontract-b（发现 1 高危）v0.4.40
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **我加的「工具调用被截断」保护在正常 tool_calls 回合误触发**（closeBlocks 在 finish 帧即调用，openToolCalls 非空）→ 任何工具调用都以 STREAM_CLOSED 失败，工具结果永不执行 | **高** | 修 | 删掉该记录与守卫，依赖已有的「无 finish 帧」判定与 toolArguments JSON 校验；新增回归测：完整 tool_calls 回合必须 finish `{kind:"tool-calls"}` 且 args 可解析。VM 实测 3 次 tooltest 全部 `first=tool-calls second=stop` |
+| `attributionHeaders` 不是适配器契约（全 asar 0 处调用）；我们用它覆盖了宿主的产品 UA | 低 | 修 | 改成合并宿主 `ctx.llm.attributionHeaders()` 的结果，再追加插件 UA；boot 测不再把该方法当契约断言 |
+| 所有模型声明 `defaultEffort:"high"`，宿主会把 `reasoning_effort=high` 物化进每次请求（含标题/压缩等内部调用） | 中【推测】 | 不修，记录 | 实测网关接受该字段：`selftest` 与 tooltest 均返回 reasoning 内容（早期一次运行含 9 段 reasoning-delta），且从未出现 400 |
+
+宿主侧确认成立（第 9 轮修复）：imageRequestPricing / imageRequestTarget 真宿主实跑不抛，删掉立即 TypeError；providerRetryPolicy 扁平形状被 dsh-llm-retry 正确消费。
+
+### 第十轮 r10-selfregress-b（1 高危已修 + 1 中）v0.4.41
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 截断检测误伤正常工具回合（与 r10-hostcontract-b 同一发现，独立复现） | 高 | 已修（0.4.40） | 0.4.38/39 得 `finish:error/STREAM_CLOSED`，0.4.40 得 `finish:tool-calls` |
+| 「不删别人凭据」在 configEditor 提交晚于内存时失效，败者删掉胜者 secret | 中 | 修 | drop 前回读持久化配置（`refIsPersisted`）；新增并发同标签 add 回归测，断言胜者 secret 可读 |
+| 逐条复核 R6–R9 的修复无副作用 | — | 确认 | F1 三路径、R9 队列 545ms、R8 token 四组合、R9 删除/回滚三路径、lastError 冷却语义均符合预期；inflight 归零 |
+
+### 第十轮 r10-runtime-b（无高危）v0.4.43
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 远程写请求不带 x-dsh-pool-token（只有读带）-> adminToken 模式下增/删/停用全 403 | 中 | 修 | 所有管理调用统一走 call()，自动附加 token（5 处 fetchJson 全部收敛） |
+| 额度取数 URL 又退回手拼 web.host（R7 的 getOrigin 修复被 R8 覆盖）-> ::1 解析失败、LAN 绑定 403 | 中 | 修 | 优先 web.getOrigin()，异常时回退并给 IPv6 补方括号 |
+| finish 之后、[DONE] 之前的 in-band error 仍抛错 -> 完整回答被改成 error 并触发宿主重放 | 中低 | 修 | sawFinish/sawDone 后只记 meta.trailingError 并忽略该帧 |
+| 额度快照的 blocked:true 被忽略（ratio 很低但平台已封） | 低 | 修 | 消费 entry.blocked -> platformBlocked -> hardBlock 返回 blocked |
+| 冷却徽标渲染原始枚举，额度失败原因显示英文 code | 低 | 修 | 徽标用 statusText；budgetReasonText() 映射成可读中文 |
+| 写失败提示被下一次成功轮询清掉 | 低 | 修 | 只清 source=read 的错误，写操作消息保留 |
+| provider 刷新失败被当成缓存回放 -> 全部窗口丢弃、freshness unknown、墙失效 | 中 | 修 | 区分 replayed / frozen：冻结样本仍算墙与 ratio，但不推进 rate/TTW；新增冻结样本测试 |
+
+VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
+
+**第十轮总判定：1 高危（截断误判，两份审计独立确认）-> 连续无高危 0/3**
+
+### 第十一轮 r11-coverage + r11-failure-modes（产品无高危，但测试有中高缺陷）v0.4.44
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 排队回归测只有单 key 下界断言；删掉 deadline 实参后 **76/76 全绿**（实测 600ms vs 306ms） | 中高（测试） | 修 | 改为断言「同一请求的所有排队共享同一 deadline」；构造回 bug 后测试变红（`got [null]`） |
+| 12 处 apply() 后无 try/finally，断言失败即残留 30s 轮询 timer，node --test 挂死 | 中（测试） | 修 | 全部改 `t.after(() => ctx.disposeAll())` |
+| 「已出字节后报错」无专门用例（F1 类 bug 无人守） | 中（测试） | 修 | 新增用例：text+usage 到达后 in-band 500 → text 保留、usage 恰 1 次、finish=error、inflight=0；构造回 R6 作用域 bug 后变红 |
+| platformBlocked 全链路 0 测试（删掉 blocked 判断仍全绿） | 中（测试） | 修 | pool 测 setBlocked→hardBlock=blocked→admit 选另一把；清空后恢复 |
+| getOrigin / trailingError / frozen 投影无断言 | 中低（测试） | 修 | 新增：trailing error 被记为 meta.trailingError 不抛；frozen 不推进 rate/observedAt/ttw |
+| 配置旋钮静默丢弃（strikeThreshold 等 6 个），boot 断言恒真=假阳性 | 低 | 修 | keyLimits 按白名单转发 10 个旋钮；测试改断言 limits.strikeThreshold===2 |
+| 缓存回放期 >600s 后窗口被删，96% 的墙与 ratio 一起消失（约 50% 落到该 key） | 中高 | 修 | 记录 reportedAt 并按它老化；resetAt 在未来的窗口永不删；新增用例（构造回旧逻辑即变红） |
+| 空/部分快照 setBlocked(空集) 清掉平台封禁 → 被封 key 立即可选 | 中 | 修 | 只对显式 blocked===false 的 id 清标记；空快照不动 blocked |
+| 凭据库故障按 key 记 strike → 报「all keys are busy」而非凭据不可用 | 中 | 修 | 识别凭据存储错误，不计 strike、不冷却 |
+| 时钟回拨后 rpmHits 是未来时间戳 → key 永久 rpm 满；冷却显示 3660000ms | 中低 | 修 | 判定加 `at <= now`；异常长的冷却视为时钟伪影 |
+| usage 计数是字符串时变 0/0/0 | 低 | 修 | Number() + isFinite 规范化，缺字段用 total 兜底；新增用例 |
+
+单测 82/82。**关键结论：5 个自引入高危全是「在写修复的接缝上测、不在被它影响的接缝上测」**，已按此补断言，并逐条用「构造回 bug → 测试必须变红」验证。
+
+### 第十一轮 r11-realdsh（发现 1 新高危）+ r11-fresh-eyes（无高危）v0.4.45
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **新会话首个 key 非 key 级失败后仍被粘住**：admit 在请求开始就 bind，成功后 claim 因「已有绑定」不采用真正服务的 key → 每轮都先撞坏 key | **高** | 修 | 请求开始记 `hadBinding`；无绑定则 `promote` 服务 key，已有绑定才 `claim`。新增用例（构造回旧逻辑即变红：`sticky=s1`） |
+| 迁移记录从 string 取 `.ratio/.ttwMs` → 永远 null | 低 | 修 | 改用 `boundKey` |
+| finish 后的 EOF 尾帧（无结尾空行）error 仍抛错 | 中 | 修 | 尾帧复用 sawFinish/sawDone 守卫 |
+| env 兜底凭据不进 knownSecrets → 401 回显的非 sk- key 原样泄漏 | 低 | 修 | env 分支同样入集合并 LRU 限长 |
+| /state.migration 仍回显 sessionId | 低 | 修 | 删除 scope 字段 |
+
+真宿主观察到的 key 序列（修复后预期）：`k1,k1,k2,k3,k1,k2,k2,k2,k3`，墙迁移与 429 切换均以 `finish=stop` 返回，用户无感。
+
+**第十一轮判定：1 个高危 -> 连续无高危 0/3**（单测 83/83）
