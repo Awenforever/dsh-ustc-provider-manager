@@ -669,6 +669,16 @@ export function apply(ctx, config = {}) {
             }
           }
         }
+        // Another key just served a request the failed one could not: that is the only
+        // evidence that the failure was this key's fault rather than the gateway's.
+        if (lastError !== null) {
+          const failedCode = lastError && lastError.code ? lastError.code : 'TRANSPORT'
+          if (failedCode === 'SERVER' || failedCode === 'TIMEOUT' || failedCode === 'TRANSPORT' || failedCode === 'INVALID_RESPONSE') {
+            for (const failedId of tried) {
+              if (failedId !== key.id) pool.strike(failedId, Date.now(), { code: failedCode, at: Date.now() })
+            }
+          }
+        }
         recordSuccess()
         succeeded = true
         pool.clearKeyError(key.id)
@@ -704,12 +714,11 @@ export function apply(ctx, config = {}) {
         // A credential-store failure is global, not this key's fault: blaming the key
         // would rest every key and then report the wrong reason.
         const storeFailure = code === 'TRANSPORT' && /credential|keyring|vault/i.test(String(error && error.message || ''))
-        const keyScopedByRepeat = !storeFailure && (code === 'SERVER' || code === 'TIMEOUT' || code === 'TRANSPORT' || code === 'INVALID_RESPONSE')
-        if (keyScopedByRepeat) {
-          // A key that fails deterministically must eventually be rested, or every new
-          // conversation keeps paying a failed round trip on it.
-          pool.strike(key.id, Date.now(), { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
-        }
+        // Only strike when the failure can be attributed to this key, which the retry
+        // loop establishes by having another key succeed in the same request.
+        const keyScopedByRepeat = false
+        // A pool-wide failure (shared gateway 5xx, network) says nothing about this key.
+        // Strike is applied later, only when another key serves the same request.
         if (keyScopedEarly && scope !== null) pool.unbind(scope)
         if (keyScopedEarly) {
           // Even when the answer already reached the caller (so it cannot be retried),

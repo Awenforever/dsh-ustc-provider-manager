@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.54';
+    const VERSION = '0.4.55';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -193,6 +193,9 @@ window.__ModuleLoader__.load({
             migration: stateBody.migration || null,
             stickySize: stateBody.stickySize ?? null,
             budgetPoll: stateBody.budgetPoll || null,
+            // Without this the orphans section renders nothing and a stranded secret stays
+            // invisible, which is the whole reason it exists.
+            orphans: Array.isArray(stateBody.orphans) ? stateBody.orphans : [],
             log: stateBody.log || [],
           });
         } catch {

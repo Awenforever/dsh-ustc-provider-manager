@@ -573,3 +573,16 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 | 第十三轮 | 3 | 删用户 provider 行；README 装不上；provider 行被宿主拒 |
 
 当前连续无高危轮次：**0**（第七轮曾达 1，第八轮归零；此后每轮均有高危）。
+
+### 第十四轮 r14-simplify（无高危，1 中高）v0.4.55
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| strike 把共享网关的 5xx/TIMEOUT 记到每把 key：3 次全池失败后所有 key 冷却（实测上游已恢复仍 0 次调用） | 中高 | 修 | 改为只在「同一请求内另一把 key 成功」时才归因 strike；用例断言坏 key 两轮后冷却，去掉归因即变红 |
+| `/state` 已发 orphans，但 client 的 setExtra 未拷贝 → 「残留凭据」整段死代码 | 中 | 修 | setExtra 补 `orphans`，界面现在会列出残留凭据 |
+| 两处 soonestRecovery 漏了 `at <= now`，时钟回拨后未来 rpmHits 被算作最近请求 | 中 | 待办 | 需抽公共 helper 三处共用 |
+| fuse 对真实故障不可达（null-admission 分支先抛错），却能被内容类错误 trip 并挡住健康池 | 中 | 待办 | 候选：删 fuse 或只按 transport 计数不阻断 |
+| backfill 每次 apply 对每把 key 调 editor.edit，内容相同也重写 | 低 | 待办 | 写前 deepEqual 短路 |
+| sharedPools 淘汰是 FIFO，注释写 LRU | 低 | 待办 | 命中时刷新顺序或改注释 |
+
+机制账：八项约 545 非注释行。审计建议删 fuse（153 行）、保留 strike 但删升级、orphanRefs 改持久化。

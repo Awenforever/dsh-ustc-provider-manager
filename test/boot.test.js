@@ -220,7 +220,9 @@ test('a key that always fails is rested even though its credential resolves', as
   globalThis.fetch = async (url, init) => {
     const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
     if (auth.includes('sk-bad')) return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
-    const body = ['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: [DONE]', ''].join('\n\n')
+    // A real answer needs a finish_reason; without it the adapter reports STREAM_CLOSED
+    // and the "good" key would fail too, which is not what this test is about.
+    const body = ['data: {"choices":[{"delta":{"content":"ok"}}]}', 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}', 'data: [DONE]', ''].join('\n\n')
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
   try {
@@ -229,11 +231,14 @@ test('a key that always fails is rested even though its credential resolves', as
       { id: 'good', label: 'good', credential: 'USTC_GOOD_API_KEY' },
     ], managed: true, strikeThreshold: 2, strikeCooldownMs: 60_000 })
     const adapter = ctx.adapters.get('ustc-lb')
+    // Bind the conversation to the broken key so every turn must try it first; otherwise
+    // load balancing may send all four turns to the healthy key and nothing is learned.
+    const pool = ctx.__poolForTest
+    for (let i = 0; i < 4; i++) pool.bind('strike-' + i, 'bad')
     for (let i = 0; i < 4; i++) {
       const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
       try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'strike-' + i })) { /* drain */ } } catch { /* expected on the bad key */ }
     }
-    const pool = ctx.__poolForTest
     const bad = pool.keys.find((key) => key.id === 'bad')
     assert.equal(pool.limits.strikeThreshold, 2, 'the configured strike threshold must reach the pool')
     assert.equal(pool.limits.strikeCooldownMs, 60_000, 'the configured strike cooldown must reach the pool')
