@@ -148,24 +148,7 @@ function discoverKeysFromConfig(editor) {
   return found
 }
 
-/**
- * Secrets this process wrote but no key references (a crash between set and commit, or a
- * failed unset). Without this they are invisible: you cannot see or delete them.
- */
-const ORPHAN_LIMIT = 64
-const orphanRefs = new Set()
 
-function noteOrphan(ref) {
-  if (typeof ref !== 'string' || ref === '') return
-  if (orphanRefs.has(ref)) return
-  orphanRefs.add(ref)
-  // Unbounded growth would leak one entry per failed attempt; the oldest are dropped.
-  while (orphanRefs.size > ORPHAN_LIMIT) {
-    const oldest = orphanRefs.values().next()
-    if (oldest.done) break
-    orphanRefs.delete(oldest.value)
-  }
-}
 
 /** Limits are recomputed per apply so removing an override restores the default. */
 function keyLimits(config) {
@@ -1146,6 +1129,67 @@ async function syncProviderRow(action) {
     }
   }
 
+  /**
+   * Secrets this process wrote but no key references (a crash between set and commit, or a
+   * failed unset). Without this they are invisible: you cannot see or delete them.
+   */
+  const ORPHAN_LIMIT = 64
+  const orphanRefs = new Set()
+
+  function noteOrphan(ref) {
+    if (typeof ref !== 'string' || ref === '') return
+    if (orphanRefs.has(ref)) return
+    orphanRefs.add(ref)
+    // Unbounded growth would leak one entry per failed attempt; the oldest are dropped.
+    while (orphanRefs.size > ORPHAN_LIMIT) {
+      const oldest = orphanRefs.values().next()
+      if (oldest.done) break
+      orphanRefs.delete(oldest.value)
+    }
+  }
+  /** Refs this pool tagged as "being added" but never committed to the key list. */
+  function pendingRefsFrom(config) {
+    const list = config && Array.isArray(config.pendingRefs) ? config.pendingRefs : []
+    return list.filter((ref) => typeof ref === 'string' && ref !== '')
+  }
+
+  /** Mark a ref as in-flight (or clear it) in this plugin's own config, best effort. */
+  async function persistPendingRef(ref, action) {
+    const entry = ctx.fiber && ctx.fiber.entry
+    const editor = ctx.get('configEditor')
+    if (entry === undefined || editor === undefined) return false
+    try {
+      await editor.edit(entry, (current) => {
+        const pending = new Set(pendingRefsFrom(current))
+        if (action === 'add') pending.add(ref)
+        else pending.delete(ref)
+        return Object.assign({}, current, { pendingRefs: [...pending].slice(-ORPHAN_LIMIT) })
+      })
+      return true
+    } catch { return false }
+  }
+
+  /** Adopt refs a previous process left mid-add, so they are visible after a restart. */
+  function adoptStrandedRefs() {
+    const entry = ctx.fiber && ctx.fiber.entry
+    const editor = ctx.get('configEditor')
+    if (entry === undefined || editor === undefined) return 0
+    let config = null
+    try { config = entry.options && entry.options.config ? entry.options.config : null } catch { return 0 }
+    const pending = pendingRefsFrom(config)
+    const referenced = new Set()
+    for (const key of currentKeys()) {
+      if (typeof key.credential === 'string') referenced.add(key.credential)
+    }
+    let adopted = 0
+    for (const ref of pending) {
+      if (referenced.has(ref)) continue
+      noteOrphan(ref)
+      adopted += 1
+    }
+    return adopted
+  }
+
   function currentKeys() {
     return pool.keys.map((key) => ({
       id: key.id,
@@ -1234,6 +1278,12 @@ async function syncProviderRow(action) {
   }
 
   ctx.effect(() => {
+    // Refs a previous process left mid-add are invisible otherwise: the credential is
+    // written but no key references it, and the in-memory set died with that process.
+    try {
+      const adopted = adoptStrandedRefs()
+      if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
+    } catch { /* adoption is best effort */ }
     // Backfill: keys added before the pool started advertising them still have no quota
     // data. Reconcile once per apply so an upgrade fixes them without user action.
     if (keys.length > 0) {
@@ -1885,7 +1935,10 @@ async function syncProviderRow(action) {
         } catch { /* describe may throw for a missing ref */ }
       }
       try {
-        await credentials.set(ref, body.secret.trim())
+        // Tag the ref before writing the secret: if this process dies before the config
+      // commit, the next start still knows the credential exists and can show it.
+      await persistPendingRef(ref, 'add')
+      await credentials.set(ref, body.secret.trim())
       } catch (error) {
         json(response, { ok: false, reason: 'credential-write-failed: ' + scrub(String(error && error.message || error)).slice(0, 120) })
         return
@@ -1900,11 +1953,13 @@ async function syncProviderRow(action) {
           // The pool can lag the committed config; the disk is the tie-breaker.
           || refIsPersisted(ref)
         if (!claimed) await dropSecret(ref)
+        await persistPendingRef(ref, 'clear')
         pool.configure(currentKeys())
         json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown') })
         return
       }
       orphanRefs.delete(ref)
+      await persistPendingRef(ref, 'clear')
       pool.configure(saved.next ?? currentKeys().concat([{ id, label, credential: ref }]))
       const advertised = await syncProviderRow({ id, label, ref })
       if (!advertised.ok) note({ kind: 'provider-row-skipped', id, reason: advertised.reason })

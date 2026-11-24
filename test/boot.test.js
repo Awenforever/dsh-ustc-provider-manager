@@ -1029,3 +1029,19 @@ test('a key-level quota failure is not reported as fresh', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('a ref left mid-add by a crashed process is visible after restart', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  // A previous process wrote this secret and died before committing the key.
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: { pendingRefs: ['USTC_POOL_GHOST_API_KEY'] } } } }
+  apply(ctx, { keys: [], managed: true })
+  const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  const captured = { body: null }
+  await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+    { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+  assert.ok(captured.body.orphans.includes('USTC_POOL_GHOST_API_KEY'),
+    'a stranded credential must be visible after a restart: ' + JSON.stringify(captured.body.orphans))
+})
