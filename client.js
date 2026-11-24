@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.59';
+    const VERSION = '0.4.61';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -290,6 +290,9 @@ window.__ModuleLoader__.load({
         .sort((left, right) => left - right)[0]
       // "usable" means the pool could dispatch to it; without quota data the wall
       // protection is not active, so say "selectable" rather than implying it is safe.
+    // Must be declared before the availability line: using it earlier threw a TDZ
+    // error and crashed the entire settings section on the real host.
+const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       const budgetDown = budget !== null && budget.ok === false
       const availability = total === 0
         ? '还没有 Key'
@@ -348,14 +351,13 @@ window.__ModuleLoader__.load({
         '发现 ' + orphans.length + ' 个没有对应 Key 的残留凭据（' + orphans.join('、') + '）。'
         + '它们会占用同名 Key 的凭据名；如确认无用，可让管理员在凭据服务里删除。')
 
-      const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       const budgetLine = budget === null ? null : h('div', { style: STYLE.hint },
         budget.ok === false
           ? '额度数据不可用：' + budgetReasonText(budget.reason)
           : (budget.at ? '额度数据 ' + Math.max(0, Math.round((Date.now() - budget.at) / 1000)) + 's 前' : '额度数据尚未就绪'))
       const migration = extra && extra.migration ? extra.migration : null
       const migrationLine = migration === null ? null : h('div', { style: STYLE.hint },
-        '最近迁移：' + migration.from + ' → ' + migration.reason)
+        '最近迁移：' + migration.from + ' → ' + (migration.to ?? '?') + '（' + migration.reason + '）')
       const recent = extra && Array.isArray(extra.log) ? extra.log.slice(-5) : [];
       const events = recent.length === 0 ? null : h('details', { style: STYLE.hint },
         h('summary', null, '最近事件'),

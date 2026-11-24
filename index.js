@@ -414,6 +414,12 @@ export function apply(ctx, config = {}) {
   const waitTickets = []
   let ticketSeq = 0
 
+  /** Recent requests for one key: a timestamp in the future (clock rollback) is not one. */
+  function recentHitsOf(key, now) {
+    if (!Array.isArray(key.rpmHits)) return 0
+    return key.rpmHits.filter((at) => at <= now && now - at < pool.limits.rpmWindowMs).length
+  }
+
   function soonestRecoveryMs(now) {
     const waits = pool.keys
       .filter((key) => key.enabled)
@@ -421,7 +427,7 @@ export function apply(ctx, config = {}) {
         const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
         // Same rule as hardBlock: a timestamp in the future (clock rollback) is not a
         // recent request, or the key looks rate-limited for as long as the drift lasts.
-        const recentHits = Array.isArray(key.rpmHits) ? key.rpmHits.filter((at) => at <= now && now - at < pool.limits.rpmWindowMs).length : 0
+        const recentHits = recentHitsOf(key, now)
         const rpmBlocked = recentHits >= (key.rpm ?? pool.limits.rpm)
         const rpmFree = rpmBlocked && key.rpmHits.length > 0 ? Math.max(0, key.rpmHits[0] + pool.limits.rpmWindowMs - now) : 0
         return Math.max(cooldown, rpmFree)
@@ -1050,6 +1056,11 @@ function desiredProviderRow(existing, action) {
     // Not ours: leave the table exactly as it is. Returning row:null here would write
     // null over a provider the user declared.
     return poolOwned ? { remove: true, skip: null, row: null } : { keep: true, remove: false, skip: null, row: null }
+  }
+  // 'ustc-lb' is this plugin's own adapter id: advertising a provider with that name makes
+  // the host's registerAdapter throw DUPLICATE_ADAPTER and drop the entire group.
+  if (action.id === 'lb' || 'ustc-' + action.id === PROVIDER) {
+    return { remove: false, skip: 'provider-id-reserved', row: null }
   }
   if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {
     return { remove: false, skip: 'provider-route-owned-by-user', row: null }
@@ -2060,6 +2071,9 @@ async function syncProviderRow(action) {
       },
       stickySize: pool.sticky.size,
       budgetPoll: budgetPollState,
+      // Which code is actually running: a deployment check cannot otherwise tell a stale
+      // copy from the one just built.
+      version: VERSION,
       // Secrets nobody references: visible so they can be cleaned up, never silent.
       orphans: [...orphanRefs],
       log: log.slice(-40).map((entry) => {

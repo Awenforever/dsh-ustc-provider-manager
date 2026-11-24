@@ -613,3 +613,22 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 单测 99 -> **101**；额度卡 1.3.6。VM 实测：selftest 6/6、quota 3 keys ok、budgetPoll ok keys=3、三把 key fresh。
 
 **第十四轮判定：2 个高危 -> 连续无高危 0/3**
+
+### 第十五轮（3 高危）v0.4.61 / 额度卡 1.3.7
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **设置页每次渲染都崩**（`budget` 用在声明之前，TDZ）→ 真机右侧全空白，无法增删改 Key；R14 的「可选/额度不可用」与 orphan 两条 UI 修复成了死代码 | **高** | 修 | 声明上移；新增 `test/render.test.js` 用真 React 语义渲染三种数据形状，构造回 TDZ 即变红 |
+| 迁移行用 `migration.reason` 而非 `to`，显示「wmw → better-tier」 | 低 | 修 | 改为 `from → (to ?? ?)`，reason 放括号 |
+| **额度卡在装有 tokenworks 的宿主上短路**：只回 tokenworks 那一行 → 号池按 `ustc-<id>` 零命中 → 墙/迁移/降级全失效 | **高**（额度卡） | 修 | tokenworks 结果与自身发现结果合并，不再互相替代 |
+| **额度卡 `credentials.resolve` 无超时 + 全局 inFlight 去重**：一次挂起后快照永久 pending，重启才能恢复 | **高**（额度卡） | 修 | 5s 超时 + 错误分类 `key-resolve-timeout` |
+| 补的 provider 行名 `ustc-<id>` 可与 `ustc-lb` 撞名 → 宿主 `DUPLICATE_ADAPTER` 整组注册失败 | 中高 | 修 | id 规范化后为 `lb` 时跳过补行（`provider-id-reserved`） |
+| 第二份 `soonestRecovery`（准入预检）仍缺 `at<=now` | 中 | 修 | 抽 `recentHitsOf(key, now)` 三处共用 |
+| `/state` 无版本字段，无法确认运行的是哪个版本 | 中低 | 修 | 增加 `version: VERSION` |
+| 额度卡 `/keys` 未过滤 `enabled:false` | 低 | 待办 | poolKeysToRows 跳过停用 key |
+| 畸形快照的 JSON 错误原文写进 `/state.budgetPoll.reason` | 低 | 待办 | 收敛为分类码 |
+| 多项修复「回 bug 后测试仍全绿」（strike 归因、单 key rest、扩展字段、frozen 无 stale、60s 退避） | 中（测试） | 待办 | 逐条补最小断言 |
+
+单测 101 -> **103**（新增渲染冒烟）；额度卡 4/4。
+
+**第十五轮判定：3 个高危 -> 连续无高危 0/3**
