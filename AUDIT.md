@@ -519,3 +519,11 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 | 新 Key 状态恒为「额度未知」，界面无验证入口 | 中 | 待办 | 建议加 1-token 探针按钮 |
 
 运行时代码本身未发现高危；干净 profile 的 add→provider 行→quota 发现链路实测成立。
+
+### 第十四轮开工前的状态核实（2026-11-25 02:00）
+
+发现工作树上有**未提交且未记录**的 0.4.52 改动：删除了 `syncProviderRow`（第 12 轮高危的修复）及其 4 条测试，无 AUDIT 条目说明理由。
+
+- 判定：**回归**。HEAD 0.4.51 含 `syncProviderRow` 的 4 处调用（add / delete / apply 补齐）与 25 条 boot 测试；工作树版只剩 21 条。
+- 处置：`git checkout` 回退到 0.4.51，只重新采纳其中一处确有价值的修复（`refIsPersisted` 只认裸 id，而真实 loader row 名是 `dsh-ustc-provider-manager`，导致该安全检查静默失效），并补用例。
+- 结果：**0.4.52**，单测 **96/96**，7 次提交。
