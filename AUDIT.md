@@ -596,3 +596,20 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 | **「不该删的 provider 行」被写成 `null`**（我的重构引入）：remove 分支在非本方拥有时返回 `row: null`，调用方直接赋值 → 把用户行置空 | 高（自查发现） | 修 | 改为 `keep: true` 语义，调用方直接返回 unchanged；新增用例断言用户行原样保留 |
 
 单测 98 -> **99**。
+
+### 第十四轮 r14-vmflow（2 高危）+ r14-hostvalidate（无高危）+ r14-deadcode（无高危）v0.4.58
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **额度卡 snapshot 每次 500**（`poolKeySource` 定义在 apply 内、`createReader` 是模块级函数）→ 号池 budgetPoll 全 unknown，墙/迁移/降级完全未生效 | **高** | 修 | 作为参数传入 `createReader(ctx, settings, poolKeySource)`；补路由级用例 |
+| VM 跑的是 0.4.52 回归构建（含删除 syncProviderRow 的版本），0.4.53–0.4.57 均未部署 | **高** | 修 | 同时覆盖 staging 与 profile `node_modules`，核对 client VERSION 后复测 |
+| `return { ok: true, unchanged }` 的 `unchanged` 未声明 → 每次写 provider 行都 ReferenceError 被吞成 ok:false | 中 | 修 | 改为 `unchanged: false`；补「add 成功且无 warning」用例 |
+| `desiredProviderRow` 用全新对象替换行，丢掉用户字段（headers/compat 等） | 中 | 修 | `Object.assign({}, existing, {...})` 保留扩展字段 |
+| quota 真失败形状（`ok:false`+`stale:true`+窗口仍 active）被当成 fresh → 退避不启动、UI 谎报 | 中低 | 修 | `frozen` 纳入 entry 级失败；freshKeys 排除 frozen；补用例 |
+| `/state.orphans` 空但凭据库有遗留 secret（进程重启即失忆） | 中 | 待办 | 需持久化 pending refs |
+| 额度不可用时界面写「N 把可用」掩盖防护失效 | 中低 | 修 | 改为「N 把可选 · 额度数据不可用」 |
+| 迁移行未显示 `to` | 低 | 修 | 显示 `from → to` |
+
+单测 99 -> **101**；额度卡 1.3.6。VM 实测：selftest 6/6、quota 3 keys ok、budgetPoll ok keys=3、三把 key fresh。
+
+**第十四轮判定：2 个高危 -> 连续无高危 0/3**

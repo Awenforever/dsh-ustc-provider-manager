@@ -223,7 +223,10 @@ export function apply(ctx, config = {}) {
   }
   const pool = shared.pool
   // Test-only handle: proves the pool survives an apply() restart.
-  if (ctx && typeof ctx === 'object' && '__exposePool' in ctx) ctx.__poolForTest = pool
+  if (ctx && typeof ctx === 'object' && '__exposePool' in ctx) {
+    ctx.__poolForTest = pool
+    ctx.__refreshBudgetsForTest = () => refreshBudgets()
+  }
 
   // A broken adapter would otherwise take every model call down with it. After
   // repeated failures the pool stops dispatching, cools down, and then lets a single
@@ -716,9 +719,12 @@ export function apply(ctx, config = {}) {
         // A credential-store failure is global, not this key's fault: blaming the key
         // would rest every key and then report the wrong reason.
         const storeFailure = code === 'TRANSPORT' && /credential|keyring|vault/i.test(String(error && error.message || ''))
-        // Only strike when the failure can be attributed to this key, which the retry
-        // loop establishes by having another key succeed in the same request.
-        const keyScopedByRepeat = false
+        // Strike is normally attributed when another key serves the same request (see the
+        // success path). With a single key there is nobody else to blame, so a repeated
+        // failure is this key's own.
+        if (pool.keys.length === 1 && !storeFailure) {
+          pool.strike(key.id, Date.now(), { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
+        }
         // A pool-wide failure (shared gateway 5xx, network) says nothing about this key.
         // Strike is applied later, only when another key serves the same request.
         if (keyScopedEarly && scope !== null) pool.unbind(scope)
@@ -886,7 +892,9 @@ export function apply(ctx, config = {}) {
               state: window.state ?? null,
               stale: replayed,
               // Ratio/wall still count; only the projection is held back.
-              frozen: entry.ok === false || replayed,
+              // quota's real failure shape is entry.ok:false + entry.stale:true while the
+              // window itself still says state:"active"/source:"key" (last success).
+              frozen: entry.ok === false || entry.stale === true || replayed,
               // Kept separately: a frozen sample must not make the poll look healthy.
               replayed,
             }
@@ -930,7 +938,7 @@ export function apply(ctx, config = {}) {
       }
       // Only a genuinely new sample counts as fresh: a replay that merely repeats the last
       // success must not report ok, or the backoff never engages and the UI lies.
-      const freshKeys = ids.filter((id) => Object.values(observations[id]).some((window) => window.replayed !== true)).length
+      const freshKeys = ids.filter((id) => Object.values(observations[id]).some((window) => window.frozen !== true)).length
       budgetPollState = freshKeys === 0
         ? { at: Date.now(), ok: false, reason: ids.length === 0 ? 'no keys in snapshot' : 'every window was a cached replay', keys: ids.length }
         : { at: Date.now(), ok: true, reason: null, keys: freshKeys }
@@ -1067,16 +1075,18 @@ function desiredProviderRow(existing, action) {
   const models = Array.isArray(base.models) && base.models.length > 0
     ? base.models
     : CATALOG.map((model) => ({ id: model.id, name: model.name }))
+  // Preserve anything else the row carries (headers, compat flags, pricing); this pool
+  // only owns the routing fields it needs to set.
   return {
     remove: false,
     skip: null,
-    row: {
+    row: Object.assign({}, base, {
       displayName: typeof base.displayName === 'string' && base.displayName !== '' ? base.displayName : action.label,
       api: typeof base.api === 'string' && base.api !== '' ? base.api : 'openai-completions',
       baseURL: typeof base.baseURL === 'string' && base.baseURL !== '' ? base.baseURL : baseURL,
       apiKeyEnv: action.ref,
       models,
-    },
+    }),
   }
 }
 async function syncProviderRow(action) {
@@ -1098,7 +1108,12 @@ async function syncProviderRow(action) {
     const providerId = 'ustc-' + action.id
     // Read the effective provider table first: the host rewrites and reconciles the whole
     // profile on every edit, so an unchanged row must never reach edit().
-    const currentConfig = target.override ?? (entry.options && entry.options.config) ?? {}
+    // entry.options.config is the host-composed value (home applied last); override alone
+    // would hide a row declared in a lower layer and silently skip the ownership check.
+    const composed = entry.options && entry.options.config && Object.keys(entry.options.config).length > 0
+      ? entry.options.config
+      : null
+    const currentConfig = composed ?? target.override ?? {}
     const currentProviders = currentConfig && typeof currentConfig.providers === 'object' && currentConfig.providers !== null
       ? currentConfig.providers
       : {}
@@ -1121,7 +1136,7 @@ async function syncProviderRow(action) {
         return next
       })
       if (skipped !== null) return { ok: false, reason: skipped }
-      return { ok: true, unchanged }
+      return { ok: true, unchanged: false }
     } catch (error) {
       const message = String(error && error.message || error)
       if (/overrid/i.test(message)) {
@@ -1257,7 +1272,9 @@ async function syncProviderRow(action) {
           await refreshBudgets()
           failures = budgetPollState.ok === false ? failures + 1 : 0
         }
-        const wait = failures === 0 ? 30_000 : Math.min(10_000 * 2 ** (failures - 1), 300_000)
+        // Cap the backoff at one minute: after an outage the walls must come back quickly,
+        // and every blind minute is a minute the pool can walk into a wall.
+        const wait = failures === 0 ? 30_000 : Math.min(10_000 * 2 ** (failures - 1), 60_000)
         schedule(wait)
       }, delay)
     }

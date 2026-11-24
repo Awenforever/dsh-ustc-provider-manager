@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.56';
+    const VERSION = '0.4.58';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -288,11 +288,16 @@ window.__ModuleLoader__.load({
         .map((key) => (key.state && Number.isFinite(key.state.cooldownMs) ? key.state.cooldownMs : 0))
         .filter((ms) => ms > 0)
         .sort((left, right) => left - right)[0]
+      // "usable" means the pool could dispatch to it; without quota data the wall
+      // protection is not active, so say "selectable" rather than implying it is safe.
+      const budgetDown = budget !== null && budget.ok === false
       const availability = total === 0
         ? '还没有 Key'
-        : usable === total
-          ? total + ' 把可用'
-          : usable + '/' + total + ' 把可用' + (soonest ? ' · 最近 ' + Math.ceil(soonest / 1000) + 's 恢复' : '')
+        : budgetDown
+          ? total + ' 把可选 · 额度数据不可用'
+          : usable === total
+            ? total + ' 把可用'
+            : usable + '/' + total + ' 把可用' + (soonest ? ' · 最近 ' + Math.ceil(soonest / 1000) + 's 恢复' : '')
 
       const rows = (keys || []).map((key) => {
         const state = key.state || null;
@@ -358,6 +363,7 @@ window.__ModuleLoader__.load({
           recent.map((entry, index) => h('li', { key: index },
             new Date(entry.at || Date.now()).toLocaleTimeString() + ' · ' + String(entry.kind || 'event')
             + (entry.key ? ' · ' + entry.key : '')
+            + (entry.to ? ' → ' + entry.to : '')
             + (entry.code ? ' · ' + entry.code : '')
             + (typeof entry.message === 'string' ? ' · ' + entry.message : '')))));
 

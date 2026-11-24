@@ -864,7 +864,9 @@ test('the persisted-config check recognises the real loader row name', async (t)
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   // The host names the row 'dsh-ustc-provider-manager', not the bare id.
-  ctx.fiber = { entry: { options: { id: 'dsh-ustc-provider-manager', name: 'dsh-ustc-provider-manager', config: {} } } }
+  // Only the package name identifies the row: the bare id is different, so the check must
+  // match on name or it silently sees nothing.
+  ctx.fiber = { entry: { options: { id: 'ustc-provider-manager', name: '@king/dsh-ustc-provider-manager', config: {} } } }
   apply(ctx, { keys: [{ id: 'alice', label: 'alice', credential: 'USTC_ALICE_API_KEY' }], managed: true })
   const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
   // Add a key whose persist will fail, so the cleanup path consults the persisted config.
@@ -957,4 +959,73 @@ test('deleting a key the pool did not create leaves the provider table untouched
   const effective = piAi.override ?? {}
   assert.ok(effective.providers && effective.providers['ustc-legacy'], 'the user row must still be there')
   assert.equal(effective.providers['ustc-legacy'].apiKeyEnv, 'LEGACY_ENV')
+})
+
+test('adding a key reports success once the provider row is written', async (t) => {
+  const { apply } = await import('../index.js')
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  const captured = { body: null }
+  await keysRoute.handler({
+    method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+    headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'okkey', secret: 'sk-okkey-secret' })); if (event === 'end') handler() },
+  }, { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+  assert.equal(captured.body.ok, true)
+  // A written row must not leave a quota warning behind: that means the write threw.
+  assert.equal(captured.body.warning, undefined, 'the row was written, so there is no warning')
+})
+
+test('a key-level quota failure is not reported as fresh', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-fq': { displayName: 'fq', baseURL: 'https://fq.test/', apiKeyEnv: 'USTC_FQ_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_FQ_API_KEY', 'sk-fq')
+  const realFetch = globalThis.fetch
+  // This is what quota actually returns when its own refresh failed: key-level ok:false
+  // with stale:true, while the windows still look active (they are the last success).
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
+      return new Response(JSON.stringify({ keys: [{
+        provider: 'ustc-fq', ok: false, stale: true, error: 'timeout',
+        windows: [{ id: '24h', used: 50, limit: 100, state: 'active', source: 'key' }],
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'fq', label: 'fq', credential: 'USTC_FQ_API_KEY' }], managed: true })
+    // apply() already starts a poll; give it a moment, then force one if it is still idle.
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      await ctx.__refreshBudgetsForTest()
+      const probe = await (async () => {
+        const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+        const out = { body: null }
+        await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+          { writeHead() {}, end(text) { out.body = JSON.parse(text) }, on() {} })
+        return out.body
+      })()
+      if (probe.budgetPoll && probe.budgetPoll.ok !== null) break
+    }
+    const state = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const seen = { body: null }
+    await state.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { seen.body = JSON.parse(text) }, on() {} })
+    assert.equal(seen.body.budgetPoll.ok, false,
+      'a replayed snapshot must not be reported as healthy: ' + JSON.stringify(seen.body.budgetPoll))
+    // The wall itself must survive: the value is real, only not new.
+    const key = seen.body.keys.find((entry) => entry.id === 'fq')
+    assert.equal(Math.round(key.ratio * 100) / 100, 0.5)
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
