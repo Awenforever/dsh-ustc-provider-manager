@@ -723,7 +723,12 @@ export function apply(ctx, config = {}) {
           // A rate limit caused by an exhausted window lasts until that window resets;
           // a fixed 60s cost another failed request every minute through the peak.
           const keyBudget = pool.keys.find((candidate) => candidate.id === key.id)
-          const bindingWindow = keyBudget && typeof keyBudget.binding === 'string' ? keyBudget.budgets[keyBudget.binding] : null
+          // `binding` has been an object (id/ratio/resetAt/ttwMs) since 0.4.45; matching a
+          // string here made this whole branch dead code.
+          const bindingId = keyBudget && keyBudget.binding && typeof keyBudget.binding === 'object'
+            ? keyBudget.binding.id
+            : (keyBudget && typeof keyBudget.binding === 'string' ? keyBudget.binding : null)
+          const bindingWindow = bindingId !== null && keyBudget ? keyBudget.budgets[bindingId] : null
           const resetWait = bindingWindow && typeof bindingWindow.resetAt === 'string'
             ? Date.parse(bindingWindow.resetAt) - Date.now()
             : Number.NaN

@@ -540,3 +540,16 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 | `rowConfig` 先读 override（profile）后读组合值，home 覆盖时读到被遮住的值 | 低 | 修 | 优先 `entry.options.config`（loader 组合后的生效值） |
 
 单测 96 -> **97**。审计用 asar 里真实的 pi-ai 与 config-editor 复刻 `edit()` 跑夹具，抛错原文：`llm-pi-ai: provider "ustc-alice" resolves no models; the installed catalog does not describe this route, so its models must be listed in configuration`。
+
+### 第十三轮 r13-costgap-b（无高危，1 中）v0.4.54
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **R13 的「429 休到窗口重置」是死代码**：`binding` 自 0.4.45 起是对象，`typeof === "string"` 恒假 → 永远退回 60s（AUDIT 声称已修） | 中 | 修 | 改成取 `binding.id`；新增用例断言「无 Retry-After 的 429 → cooldown > 5min」，构造回旧逻辑即变红 |
+| 全撞墙后按 `min(rem)` 跨 3h/12h/24h 比原始余量（0.1/30 与 5/100 不同量纲） | 低 | 修 | 改为按各自 limit 的余量比例比较 |
+| sticky 只按 tier 保留、不看余量：热会话把单 key 推过 12h 墙 | 中低 | **不修，记录** | 实测墙前迁移 +1.34pp 利用率，但迁移 226 次/日；净收益临界在上下文 >45–50K，缓存成本可能吃掉收益 |
+| 放宽 90% 墙 / 90s lookahead / 非对称窗阈值的「榨尾」改法 | 低（负结果） | **不修** | 实测 wall94/97、urgency、asym 在 84–100% 需求均无正收益；维持 0.9 |
+
+**效率实测（5 key，6–20 seed）**：84% 需求 served 100% / 429 0.04‰ / util 84.2%；92% → 99.29% / 0.25‰ / 91.4%；96% → 98.48% / 0.28‰ / 94.8%；100% → 97.72% / 0.35‰ / 97.9%。
+
+**第十三轮判定：3 个高危 -> 连续无高危 0/3**（单测 98/98）

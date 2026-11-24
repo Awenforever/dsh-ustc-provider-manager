@@ -134,12 +134,14 @@ export function eligibility(key, limits, now) {
 
 /** Absolute remaining budget, used to rank keys once every key is past the wall. */
 function remainingBudget(key) {
+  // Compare fractions of each window's own limit, not raw units: a 3h window (limit 30)
+  // and a 24h window (limit 100) are not on the same scale.
   let best = null
   for (const id of Object.keys(key.budgets ?? {})) {
     const budget = key.budgets[id]
-    if (!budget || !Number.isFinite(budget.limit) || !Number.isFinite(budget.used)) continue
-    const remaining = Math.max(0, budget.limit - budget.used)
-    if (best === null || remaining < best) best = remaining
+    if (!budget || !Number.isFinite(budget.limit) || budget.limit <= 0 || !Number.isFinite(budget.used)) continue
+    const fraction = Math.max(0, Math.min(1, (budget.limit - budget.used) / budget.limit))
+    if (best === null || fraction < best) best = fraction
   }
   return best
 }

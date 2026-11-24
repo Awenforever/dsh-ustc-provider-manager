@@ -900,3 +900,37 @@ test('the advertised provider row lists models, so the host accepts it', async (
   for (const model of row.models) assert.ok(typeof model.id === 'string' && model.id !== '')
   assert.equal(row.apiKeyEnv, 'USTC_POOL_SOLO_API_KEY')
 })
+
+test('a 429 without Retry-After rests until the window resets', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-rst': { displayName: 'rst', baseURL: 'https://rest.test/', apiKeyEnv: 'USTC_RST_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_RST_API_KEY', 'sk-rst')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    // A bare 429 with no Retry-After, as a peak-rate-limited gateway returns.
+    return new Response('slow down', { status: 429, headers: { 'content-type': 'text/plain' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'rst', label: 'rst', credential: 'USTC_RST_API_KEY' }], managed: true })
+    const pool = ctx.__poolForTest
+    const resetAt = new Date(Date.now() + 40 * 60_000).toISOString()
+    // Give the key a binding window that resets well past the default 60s rest.
+    pool.updateBudgets({ rst: { '3h': { used: 99, limit: 100, resetAt } } })
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    try {
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'rest-e2e' })) { /* drain */ }
+    } catch { /* the 429 ends the attempt */ }
+    const key = pool.keys.find((candidate) => candidate.id === 'rst')
+    const restMs = Number.isFinite(key.cooldownUntil) ? key.cooldownUntil - Date.now() : 0
+    assert.ok(restMs > 5 * 60_000,
+      'an exhausted window must rest until it resets, got ' + Math.round(restMs / 1000) + 's')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
