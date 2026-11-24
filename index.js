@@ -56,6 +56,10 @@ const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
 
 /** Effective config of one loader row, mirroring how the host composes patches. */
 function rowConfig(row) {
+  // Prefer the loader's composed value: the home layer is applied last, so reading
+  // override() first would report a value the host has already superseded.
+  const composed = row && row.entry && row.entry.options ? row.entry.options.config : null
+  if (composed && typeof composed === 'object' && Object.keys(composed).length > 0) return composed
   const override = row && row.override && typeof row.override === 'object' ? row.override : null
   if (override && Object.keys(override).length > 0) return override
   const inherited = row && row.inherited && typeof row.inherited === 'object' ? row.inherited : null
@@ -1041,6 +1045,7 @@ export function apply(ctx, config = {}) {
     const entry = target && target.entry ? target.entry : null
     if (entry === null) return { ok: false, reason: 'no-pi-ai-entry' }
     const providerId = 'ustc-' + action.id
+    let skipped = null
     try {
       await editor.edit(entry, (current) => {
         const next = Object.assign({}, current)
@@ -1059,20 +1064,35 @@ export function apply(ctx, config = {}) {
           // Never take over a provider the user wrote by hand: only fill a gap, or update
           // one this pool already owns (its apiKeyEnv is the ref we generated).
           if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {
+            skipped = 'provider-route-owned-by-user'
             return current
           }
-          providers[providerId] = Object.assign({}, existing ?? {}, {
-            displayName: action.label,
-            api: 'openai-completions',
-            baseURL,
+          // The host validates every provider row: a route the installed catalog does not
+          // describe must list its models, or the whole write is rejected with
+          // "resolves no models" and the row never lands.
+          const existingModels = existing && Array.isArray(existing.models) ? existing.models : []
+          const models = existingModels.length > 0
+            ? existingModels
+            : CATALOG.map((model) => ({ id: model.id, name: model.name }))
+          providers[providerId] = Object.assign({ displayName: action.label, api: 'openai-completions', baseURL }, existing ?? {}, {
+            // Fill gaps without rewriting what the user may have customised.
+            displayName: (existing && typeof existing.displayName === 'string' && existing.displayName !== '') ? existing.displayName : action.label,
+            api: (existing && typeof existing.api === 'string' && existing.api !== '') ? existing.api : 'openai-completions',
+            baseURL: (existing && typeof existing.baseURL === 'string' && existing.baseURL !== '') ? existing.baseURL : baseURL,
             apiKeyEnv: action.ref,
+            models,
           })
         }
         next.providers = providers
         return next
       })
+      if (skipped !== null) return { ok: false, reason: skipped }
       return { ok: true }
     } catch (error) {
+      const message = String(error && error.message || error)
+      if (/overrid/i.test(message)) {
+        return { ok: false, reason: 'llm-pi-ai-overridden: 把 llm-pi-ai 的 config 移到 profile 层，或从 $DSH_HOME/cordis.patch.yml 删除该条目' }
+      }
       return { ok: false, reason: String(error && error.message || error).slice(0, 160) }
     }
   }
@@ -1150,7 +1170,15 @@ export function apply(ctx, config = {}) {
     async resolveModel(_provider, model) {
       return exactInfo(model)
     },
-    async prepareCall(provider, model) {
+    // The base class declares stream() abstract; the host dispatches through
+    // prepareCall today, but a carrier calling stream() directly must still work.
+    stream(options) {
+      return streamImpl(options)
+    },
+    // The host passes a cancellation signal; a resolution that ignores it could outlive
+    // the request it belongs to.
+    async prepareCall(provider, model, signal) {
+      if (signal && typeof signal.throwIfAborted === 'function') signal.throwIfAborted()
       const info = exactInfo(model)
       return { model: info, stream: (options) => streamImpl(Object.assign({}, options, { provider, model })) }
     },

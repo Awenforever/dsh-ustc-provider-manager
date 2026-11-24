@@ -527,3 +527,16 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 - 判定：**回归**。HEAD 0.4.51 含 `syncProviderRow` 的 4 处调用（add / delete / apply 补齐）与 25 条 boot 测试；工作树版只剩 21 条。
 - 处置：`git checkout` 回退到 0.4.51，只重新采纳其中一处确有价值的修复（`refIsPersisted` 只认裸 id，而真实 loader row 名是 `dsh-ustc-provider-manager`，导致该安全检查静默失效），并补用例。
 - 结果：**0.4.52**，单测 **96/96**，7 次提交。
+
+### 第十三轮 r13-api-b（发现 1 高危）v0.4.53
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **`syncProviderRow` 造的 provider 行缺 `models`：真宿主 `assertServiceable` 抛 `resolves no models`，配置写在落盘前被中止 → 第 12 轮的额度耦合修复在真机是死代码**，add 仍回 ok:true | **高** | 修 | 行里补 `models`（用 CATALOG 三个 id）；新增用例断言行含 models，删掉即变红 |
+| pi-ai 行在 home 层声明 config 时，profile 写入被盖住，edit 抛 overridden → 补行/撤行永远失败 | 中高 | 修 | 识别 overridden 并回具体原因（把 llm-pi-ai 移到 profile 层） |
+| add 分支只要 ref 相同就覆盖整行，用户自定义的 baseURL/api 被改回 | 中 | 修 | 逐字段 `??` 只补缺失，不覆盖已有值 |
+| 用户手写的同名 provider（ref 不同）被静默跳过却回 ok:true | 低 | 修 | 回 `provider-route-owned-by-user`，界面可提示 |
+| adapter 缺 `stream()`（LlmAdapter 唯一 abstract），prepareCall 忽略 signal | 低 | 修 | 补 `stream(options)` 转调 streamImpl；prepareCall 接受 signal 并 throwIfAborted |
+| `rowConfig` 先读 override（profile）后读组合值，home 覆盖时读到被遮住的值 | 低 | 修 | 优先 `entry.options.config`（loader 组合后的生效值） |
+
+单测 96 -> **97**。审计用 asar 里真实的 pi-ai 与 config-editor 复刻 `edit()` 跑夹具，抛错原文：`llm-pi-ai: provider "ustc-alice" resolves no models; the installed catalog does not describe this route, so its models must be listed in configuration`。

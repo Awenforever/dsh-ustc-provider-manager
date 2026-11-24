@@ -875,3 +875,28 @@ test('the persisted-config check recognises the real loader row name', async (t)
   const stored = await ctx.credentials.resolve('USTC_POOL_BOB_API_KEY')
   assert.equal(stored, undefined, 'an unreferenced ref must not be left behind')
 })
+
+test('the advertised provider row lists models, so the host accepts it', async (t) => {
+  const { apply } = await import('../index.js')
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { id: 'dsh-ustc-provider-manager', name: 'dsh-ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  await keysRoute.handler({
+    method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+    headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'solo', secret: 'sk-solo-secret' })); if (event === 'end') handler() },
+  }, { writeHead() {}, end() {}, on() {} })
+  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || {}
+  const row = providers['ustc-solo']
+  assert.ok(row, 'the provider row must exist')
+  // The host rejects a route the installed catalog cannot describe unless it lists its
+  // models: llm-pi-ai throws 'resolves no models' and aborts the whole config write.
+  assert.ok(Array.isArray(row.models) && row.models.length > 0,
+    'the row must list models or the host refuses it: ' + JSON.stringify(row))
+  for (const model of row.models) assert.ok(typeof model.id === 'string' && model.id !== '')
+  assert.equal(row.apiKeyEnv, 'USTC_POOL_SOLO_API_KEY')
+})
