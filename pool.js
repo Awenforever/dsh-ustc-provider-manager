@@ -435,6 +435,10 @@ export class KeyPool {
               .sort((left, right) => {
                 const byLoad = (left.inflight + 1) / left.weight - (right.inflight + 1) / right.weight
                 if (Math.abs(byLoad) > 1e-9) return byLoad
+                // Rotation: without it every sequential borrow lands on the same spare
+                // key and the rest of the pool never gets used.
+                const byServed = (left.lastServedAt ?? 0) - (right.lastServedAt ?? 0)
+                if (byServed !== 0) return byServed
                 return freshnessRank(left) - freshnessRank(right)
               })[0]
             if (borrowed !== undefined) {

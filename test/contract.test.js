@@ -70,3 +70,36 @@ test('the adapter passes the runtime validators', async () => {
   assert.equal(typeof prepared.stream, 'function')
   ctx.disposeAll()
 })
+
+test('the request envelope carries a stable session identity', async () => {
+  const { apply } = await import('../index.js')
+  const ctx = stubContext(ROWS)
+  ctx.credentials.set('USTC_API_API_KEY', 'sk-api')
+  apply(ctx, { keys: [{ id: 'api', label: 'api', credential: 'USTC_API_API_KEY' }], managed: true })
+  const adapter = ctx.adapters.get('ustc-lb')
+  const pool = ctx.__poolForTest
+  // dsh-agent-loop passes sessionId on every turn; dsh-subagent uses a fresh child id.
+  // Sticky, migration and subagent isolation all hang off that one field.
+  const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+  assert.equal(typeof prepared.stream, 'function')
+  const run = async (sessionId) => {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = async (_url, init) => {
+      const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+      if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    try {
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId })) { /* drain */ }
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  }
+  await run('conversation-a')
+  await run('conversation-b')
+  assert.ok(pool.sticky.has('conversation-a'), 'each conversation must get its own binding')
+  assert.ok(pool.sticky.has('conversation-b'))
+  assert.notEqual(pool.sticky.get('conversation-a'), undefined)
+  ctx.disposeAll()
+})

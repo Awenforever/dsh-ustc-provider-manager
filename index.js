@@ -74,7 +74,8 @@ const POOL_REF_PREFIX = 'USTC_POOL_'
 function normalizeLabel(raw) {
   return String(raw)
     .normalize('NFC')
-    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]|\u{E0000}-\u{E007F}/gu, '')
+    // Everything Unicode classifies as control, format, or line/paragraph separator.
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
     .trim()
     .slice(0, 64)
 }
@@ -713,11 +714,20 @@ export function apply(ctx, config = {}) {
           // Ten minutes is right for a rejected key, far too long for a credential the
           // operator may be fixing right now.
           const capMs = retryReportCapMs()
+          // A rate limit caused by an exhausted window lasts until that window resets;
+          // a fixed 60s cost another failed request every minute through the peak.
+          const keyBudget = pool.keys.find((candidate) => candidate.id === key.id)
+          const bindingWindow = keyBudget && typeof keyBudget.binding === 'string' ? keyBudget.budgets[keyBudget.binding] : null
+          const resetWait = bindingWindow && typeof bindingWindow.resetAt === 'string'
+            ? Date.parse(bindingWindow.resetAt) - Date.now()
+            : Number.NaN
           const restMs = code === 'AUTH'
             ? 10 * 60 * 1000
             : code === 'MISSING_CREDENTIAL'
               ? 60 * 1000
-              : (serverWait !== null ? Math.min(Math.max(serverWait, 5_000), capMs) : undefined)
+              : (serverWait !== null
+                ? Math.min(Math.max(serverWait, 5_000), capMs)
+                : (Number.isFinite(resetWait) && resetWait > 0 ? Math.min(resetWait, capMs) : undefined))
           pool.onRateLimited(key.id, Date.now(), restMs, status)
         }
         // Once bytes reached the caller a retry would duplicate the answer, so the
@@ -853,6 +863,8 @@ export function apply(ctx, config = {}) {
               stale: replayed,
               // Ratio/wall still count; only the projection is held back.
               frozen: entry.ok === false || replayed,
+              // Kept separately: a frozen sample must not make the poll look healthy.
+              replayed,
             }
           } else if (window.state === 'resetting' || (typeof window.resetAt === 'string' && Number.isFinite(Date.parse(window.resetAt)) && Date.parse(window.resetAt) <= Date.now())) {
             // The window rolled over and the provider reports no usage yet: that is a
@@ -887,7 +899,9 @@ export function apply(ctx, config = {}) {
         lastBudgetSignature = signature
         note({ kind: 'budgets', keys: ids })
       }
-      const freshKeys = ids.filter((id) => Object.values(observations[id]).some((window) => window.stale !== true)).length
+      // Only a genuinely new sample counts as fresh: a replay that merely repeats the last
+      // success must not report ok, or the backoff never engages and the UI lies.
+      const freshKeys = ids.filter((id) => Object.values(observations[id]).some((window) => window.replayed !== true)).length
       budgetPollState = freshKeys === 0
         ? { at: Date.now(), ok: false, reason: ids.length === 0 ? 'no keys in snapshot' : 'every window was a cached replay', keys: ids.length }
         : { at: Date.now(), ok: true, reason: null, keys: freshKeys }
@@ -905,6 +919,19 @@ export function apply(ctx, config = {}) {
   }
 
   // ---- key management -------------------------------------------------------
+
+  /**
+   * Serialise management writes. "Check it is free, then set the secret, then commit
+   * the config" is not atomic; two concurrent adds of the same label would both pass
+   * the check and the later set would overwrite the winner's secret.
+   */
+  let writeChain = Promise.resolve()
+  function withWriteLock(task) {
+    const run = writeChain.then(task, task)
+    // Keep the chain alive even when a task rejects.
+    writeChain = run.then(() => undefined, () => undefined)
+    return run
+  }
 
   /** Write the key list back to this plugin's own config row. */
   /**
@@ -978,6 +1005,62 @@ export function apply(ctx, config = {}) {
     return false
   }
 
+  /**
+   * Keep the profile's provider list in step with the pool.
+   *
+   * The quota card finds keys by scanning llm-pi-ai provider rows, so a key that exists
+   * only in the pool has no quota data: no wall, no projection, no degraded tier. Adding
+   * a key therefore also advertises it; removing one withdraws it. Both are best-effort:
+   * a failure here costs quota visibility, not the key itself.
+   */
+  async function syncProviderRow(action) {
+    const editor = ctx.get('configEditor')
+    if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') {
+      return { ok: false, reason: 'no-config-editor' }
+    }
+    let target = null
+    try {
+      const rows = editor.configuration()
+      target = (Array.isArray(rows) ? rows : []).find((row) => {
+        const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+        return name === PI_AI_PLUGIN
+      }) ?? null
+    } catch { return { ok: false, reason: 'no-pi-ai-row' } }
+    // configuration() returns rows; edit() takes the entry inside one.
+    const entry = target && target.entry ? target.entry : null
+    if (entry === null) return { ok: false, reason: 'no-pi-ai-entry' }
+    const providerId = 'ustc-' + action.id
+    try {
+      await editor.edit(entry, (current) => {
+        const next = Object.assign({}, current)
+        const providers = Object.assign({}, next.providers && typeof next.providers === 'object' ? next.providers : {})
+        if (action.remove === true) {
+          const existing = providers[providerId]
+          // Only withdraw a row this pool owns: one whose credential is the ref we wrote.
+          if (existing && existing.apiKeyEnv === action.ref) delete providers[providerId]
+        } else {
+          const existing = providers[providerId]
+          // Never take over a provider the user wrote by hand: only fill a gap, or update
+          // one this pool already owns (its apiKeyEnv is the ref we generated).
+          if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {
+            return current
+          }
+          providers[providerId] = Object.assign({}, existing ?? {}, {
+            displayName: action.label,
+            api: 'openai-completions',
+            baseURL,
+            apiKeyEnv: action.ref,
+          })
+        }
+        next.providers = providers
+        return next
+      })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, reason: String(error && error.message || error).slice(0, 160) }
+    }
+  }
+
   function currentKeys() {
     return pool.keys.map((key) => ({
       id: key.id,
@@ -997,7 +1080,7 @@ export function apply(ctx, config = {}) {
   function scrub(text) {
     let out = String(text)
     for (const secret of knownSecrets) {
-      if (typeof secret !== 'string' || secret.length < 8) continue
+      if (typeof secret !== 'string' || secret.length < 4) continue
       out = out.split(secret).join('<redacted>')
       // A gateway that echoes base64(Authorization) must not hand the key back.
       for (const encoded of [Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('base64url')]) {
@@ -1553,16 +1636,22 @@ export function apply(ctx, config = {}) {
   }
 
   const readBody = (request) => new Promise((resolve) => {
-    let raw = ''
+    const chunks = []
+    let bytes = 0
     let tooLarge = false
     request.on('data', (chunk) => {
       if (tooLarge) return
-      raw += chunk
-      // Count bytes: a 60k-character CJK label is 180 KB, not 60 KB.
-      if (Buffer.byteLength(raw, 'utf8') > 64_000) { tooLarge = true; raw = '' }
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
+      chunks.push(buffer)
+      bytes += buffer.length
+      if (bytes > 64_000) { tooLarge = true; chunks.length = 0 }
     })
     request.on('end', () => {
       if (tooLarge) { resolve({ __tooLarge: true }); return }
+      // Decode once: per-chunk decoding turns a split multi-byte character into U+FFFD
+      // and silently corrupts a CJK label or secret.
+      let raw = ''
+      try { raw = Buffer.concat(chunks).toString('utf8') } catch { resolve(null); return }
       try { resolve(JSON.parse(raw === '' ? '{}' : raw)) } catch { resolve(null) }
     })
     request.on('error', () => resolve(null))
@@ -1571,7 +1660,13 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: ROUTE + '/ping2',
-    handler: (request, response) => json(response, { ok: true, build: 'v2' }),
+    handler: (request, response) => {
+      // Every route goes through the same gate; an unguarded liveness probe is still a
+      // fingerprinting surface.
+      const reason = guardRequest(request, { write: false })
+      if (reason !== null) { rejectGuard(response, reason); return }
+      json(response, { ok: true, build: 'v2' })
+    },
   }), 'dsh-ustc-provider-manager: ping2 route')
 
   // Refs the profile's own providers declare: never unset those. This must be read from
@@ -1621,6 +1716,13 @@ export function apply(ctx, config = {}) {
         })
         return
       }
+      // Everything below mutates the key list and the credential store; serialise it.
+      return withWriteLock(() => handleKeyWrite(request, response))
+    },
+  }), 'dsh-ustc-provider-manager: keys route')
+
+  async function handleKeyWrite(request, response) {
+    {
       if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
       const writeReason = guardRequest(request, { write: true })
         if (writeReason !== null) { rejectGuard(response, writeReason); return }
@@ -1633,6 +1735,12 @@ export function apply(ctx, config = {}) {
       }
       const label = normalizeLabel(body.label)
       if (label === '') { json(response, { ok: false, reason: 'label-and-secret-required' }); return }
+      // A secret with CR/LF/NUL is accepted by the header layer at write time and then
+      // throws on every use ("Bearer ... is an invalid header value").
+      if (/[\u0000-\u001F\u007F]/.test(body.secret)) {
+        json(response, { ok: false, reason: 'secret-contains-control-characters' })
+        return
+      }
       const id = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || ('key-' + Date.now())
       if (pool.keys.some((key) => key.id === id)) { json(response, { ok: false, reason: 'duplicate-id' }); return }
       const ref = refFor(label)
@@ -1688,10 +1796,12 @@ export function apply(ctx, config = {}) {
       }
       orphanRefs.delete(ref)
       pool.configure(saved.next ?? currentKeys().concat([{ id, label, credential: ref }]))
+      const advertised = await syncProviderRow({ id, label, ref })
+      if (!advertised.ok) note({ kind: 'provider-row-skipped', id, reason: advertised.reason })
       note({ kind: 'key-added', id, ref })
       json(response, { ok: true, id, ref, persisted: true, keys: currentKeys() })
-    },
-  }), 'dsh-ustc-provider-manager: keys route')
+    }
+  }
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -1713,7 +1823,8 @@ export function apply(ctx, config = {}) {
         }
         // Only drop the secret when no other key still points at it.
         if (!currentKeys().some((key) => key.id !== id && key.credential === removed.credential)) {
-          await dropSecret(removed.credential)
+          await syncProviderRow({ id, label: removed.label ?? id, ref: removed.credential, remove: true })
+      await dropSecret(removed.credential)
         }
         pool.configure(saved.next ?? currentKeys().filter((key) => key.id !== id))
         note({ kind: 'key-removed', id })

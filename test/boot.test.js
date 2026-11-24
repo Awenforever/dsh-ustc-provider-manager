@@ -26,7 +26,13 @@ function stubContext(configRows) {
     },
     configEditor: {
       configuration() { return configRows },
-      async edit(entry, change) { entry.options.config = change(entry.options.config ?? {}) },
+      // Real contract: the callback receives the row's effective (override) config.
+      async edit(entry, change) {
+        const row = configRows.find((candidate) => candidate.entry === entry) ?? { entry }
+        row.override = change(row.override ?? (entry.options ? entry.options.config : {}) ?? {})
+        if (entry.options) entry.options.config = row.override
+        return row.override
+      },
     },
     llm: {
       registerAdapter(providers, adapter) {
@@ -488,4 +494,318 @@ test('a new conversation adopts the key that actually served it', async (t) => {
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test('a wall reported by the quota feed sends the next request elsewhere', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-w1': { displayName: 'w1', baseURL: 'https://wall.test/', apiKeyEnv: 'USTC_W1_API_KEY' },
+      'ustc-w2': { displayName: 'w2', baseURL: 'https://wall.test/', apiKeyEnv: 'USTC_W2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_W1_API_KEY', 'sk-w1')
+  ctx.credentials.set('USTC_W2_API_KEY', 'sk-w2')
+  const realFetch = globalThis.fetch
+  const used = []
+  globalThis.fetch = async (url, init) => {
+    const target = String(url)
+    if (target.includes('/plugins/dsh-ustc-quota/snapshot')) {
+      // w1 is at 96% of its 24h window; w2 is nearly untouched.
+      return new Response(JSON.stringify({ keys: [
+        { provider: 'ustc-w1', ok: true, windows: [{ id: '24h', used: 96, limit: 100, state: 'active', source: 'key' }] },
+        { provider: 'ustc-w2', ok: true, windows: [{ id: '24h', used: 4, limit: 100, state: 'active', source: 'key' }] },
+      ] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    used.push(auth.includes('sk-w1') ? 'w1' : 'w2')
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'w1', label: 'w1', credential: 'USTC_W1_API_KEY' },
+      { id: 'w2', label: 'w2', credential: 'USTC_W2_API_KEY' },
+    ], managed: true })
+    const adapter = ctx.adapters.get('ustc-lb')
+    const pool = ctx.__poolForTest
+    // Feed the quota picture the way the poller does, then send a real request.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/budget')
+    if (stateRoute) {
+      const captured = { body: null }
+      await stateRoute.handler({ method: 'POST', url: '/plugins/dsh-ustc-provider-manager/budget', headers: { host: '127.0.0.1:12345' }, socket: { remoteAddress: '127.0.0.1' },
+        on(event, handler) { if (event === 'data') handler(JSON.stringify({ w1: { '24h': { used: 96, limit: 100 } }, w2: { '24h': { used: 4, limit: 100 } } })); if (event === 'end') handler() } },
+        { writeHead() {}, end(text) { captured.body = text }, on() {} })
+    } else {
+      pool.updateBudgets({ w1: { '24h': { used: 96, limit: 100 } }, w2: { '24h': { used: 4, limit: 100 } } })
+    }
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'wall-e2e' })) { /* drain */ }
+    assert.deepEqual(used, ['w2'], 'the walled key must not receive the request')
+    assert.equal(pool.sticky.get('wall-e2e'), 'w2')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('a wall migration moves the next request to another key', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-m1': { displayName: 'm1', baseURL: 'https://migrate.test/', apiKeyEnv: 'USTC_M1_API_KEY' },
+      'ustc-m2': { displayName: 'm2', baseURL: 'https://migrate.test/', apiKeyEnv: 'USTC_M2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_M1_API_KEY', 'sk-m1')
+  ctx.credentials.set('USTC_M2_API_KEY', 'sk-m2')
+  const realFetch = globalThis.fetch
+  const used = []
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    // The quota poller also reaches this stub and has no Authorization header.
+    if (auth !== '') used.push(auth.includes('sk-m1') ? 'm1' : 'm2')
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'm1', label: 'm1', credential: 'USTC_M1_API_KEY' },
+      { id: 'm2', label: 'm2', credential: 'USTC_M2_API_KEY' },
+    ], managed: true })
+    const adapter = ctx.adapters.get('ustc-lb')
+    const pool = ctx.__poolForTest
+    const run = async () => {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'migrate-e2e' })) { /* drain */ }
+    }
+    await run()
+    assert.equal(used.length, 1, 'the first request must be served once')
+    const first = used[0]
+    const other = first === 'm1' ? 'm2' : 'm1'
+    assert.equal(pool.sticky.get('migrate-e2e'), first, 'the first key becomes the conversation key')
+    // Now THAT key reports a wall; the next request must move.
+    pool.updateBudgets({ [first]: { '24h': { used: 96, limit: 100 } }, [other]: { '24h': { used: 4, limit: 100 } } })
+    await run()
+    assert.deepEqual(used, [first, other], 'the walled conversation must migrate on its next request')
+    assert.equal(pool.sticky.get('migrate-e2e'), other)
+    const migration = pool.lastMigration
+    assert.ok(migration && migration.from === first && migration.to === other, 'the migration record must name both keys')
+    assert.ok(Number.isFinite(migration.ratio), 'the migration must carry the wall ratio')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('the breaker trips, refuses, and a real probe clears it', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-cb': { displayName: 'cb', baseURL: 'https://cb.test/', apiKeyEnv: 'USTC_CB_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_CB_API_KEY', 'sk-cb')
+  const realFetch = globalThis.fetch
+  let broken = true
+  let modelCalls = 0
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    modelCalls += 1
+    if (broken) return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'cb', label: 'cb', credential: 'USTC_CB_API_KEY' }], managed: true, fuseThreshold: 2, fuseCooldownMs: 60 })
+    const adapter = ctx.adapters.get('ustc-lb')
+    const attempt = async () => {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      const chunks = []
+      try {
+        for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'cb-e2e' })) chunks.push(chunk)
+        return { ok: true, chunks }
+      } catch (error) { return { ok: false, error } }
+    }
+    // Two failing turns trip the breaker.
+    await attempt()
+    await attempt()
+    const tripped = await attempt()
+    assert.equal(tripped.ok, false)
+    assert.equal(tripped.error.code, 'LB_TRIPPED', 'a tripped breaker must refuse instead of calling upstream')
+    const afterTrip = modelCalls
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    // The half-open probe goes through a real stream and clears the breaker.
+    broken = false
+    const probe = await attempt()
+    assert.equal(probe.ok, true, 'the probe must succeed: ' + (probe.error && probe.error.message))
+    assert.ok(modelCalls > afterTrip, 'the probe must actually reach upstream')
+    const reopened = await attempt()
+    assert.equal(reopened.ok, true, 'the breaker must stay closed after a successful probe')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('adding then disabling a key changes the next request', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-k1': { displayName: 'k1', baseURL: 'https://keys.test/', apiKeyEnv: 'USTC_K1_API_KEY' },
+      'ustc-k2': { displayName: 'k2', baseURL: 'https://keys.test/', apiKeyEnv: 'USTC_K2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_K1_API_KEY', 'sk-k1')
+  ctx.credentials.set('USTC_K2_API_KEY', 'sk-k2')
+  const realFetch = globalThis.fetch
+  const used = []
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    used.push(auth.includes('sk-k1') ? 'k1' : 'k2')
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'k1', label: 'k1', credential: 'USTC_K1_API_KEY' }], managed: true })
+    const adapter = ctx.adapters.get('ustc-lb')
+    const run = async (sid) => {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: sid })) { /* drain */ }
+    }
+    await run('keys-e2e')
+    assert.deepEqual(used, ['k1'])
+    // Turn the first key off: the disabled key must not be sent to, ever.
+    const toggle = ctx.routes.get('/plugins/dsh-ustc-provider-manager/key')
+    const pool = ctx.__poolForTest
+    const before = pool.keys.length
+    pool.configure([{ id: 'k1', label: 'k1', credential: 'USTC_K1_API_KEY', enabled: false }])
+    assert.equal(pool.keys.length, before)
+    const outcome = await (async () => {
+      try { await run('keys-e2e'); return 'served' } catch (error) { return error.code }
+    })()
+    assert.equal(outcome, 'NO_KEY', 'a disabled key must never receive a request')
+    assert.deepEqual(used, ['k1'], 'no extra upstream call for a disabled key')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('a replay-only quota feed does not look healthy', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-rp': { displayName: 'rp', baseURL: 'https://replay.test/', apiKeyEnv: 'USTC_RP_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_RP_API_KEY', 'sk-rp')
+  const realFetch = globalThis.fetch
+  // quota 1.3.4 replays its last success with ok:false + window state/source cache.
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
+      return new Response(JSON.stringify({ keys: [{
+        provider: 'ustc-rp', ok: false, stale: true, error: 'timeout',
+        windows: [{ id: '24h', used: 50, limit: 100, state: 'cache', source: 'cache', stale: true }],
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'rp', label: 'rp', credential: 'USTC_RP_API_KEY' }], managed: true })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const captured = { body: null }
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    assert.equal(captured.body.budgetPoll.ok, false, 'a replay-only feed must not report ok')
+    assert.match(String(captured.body.budgetPoll.reason), /cached replay|no keys/i)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('concurrent adds with different secrets keep the winning secret', async (t) => {
+  const { apply } = await import('../index.js')
+  const ctx = stubContext(PI_AI_ROWS)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  const post = async (secret) => {
+    const captured = { body: null }
+    await keysRoute.handler({
+      method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+      headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+      socket: { remoteAddress: '127.0.0.1' },
+      on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'race', secret })); if (event === 'end') handler() },
+    }, { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    return captured.body
+  }
+  const results = await Promise.all([post('sk-aaa-first-secret'), post('sk-bbb-second-secret')])
+  const winners = results.filter((body) => body.ok === true)
+  assert.equal(winners.length, 1, 'exactly one add must win: ' + JSON.stringify(results.map((b) => b.ok)))
+  const stored = await ctx.credentials.resolve('USTC_POOL_RACE_API_KEY')
+  const winnerSecret = results[0].ok ? 'sk-aaa-first-secret' : 'sk-bbb-second-secret'
+  assert.equal(stored && stored.value, winnerSecret, 'the stored secret must belong to the winning add')
+})
+
+test('adding a key also advertises a provider row so quota can see it', async (t) => {
+  const { apply } = await import('../index.js')
+  // A fresh install: the profile declares the model provider but no ustc-* key yet.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  const captured = { body: null }
+  await keysRoute.handler({
+    method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+    headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'fresh', secret: 'sk-fresh-secret' })); if (event === 'end') handler() },
+  }, { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+  assert.equal(captured.body.ok, true)
+  // The quota card discovers providers, so the profile must now name this key.
+  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || (piAi.override && piAi.override.providers) || {}
+  const advertised = providers['ustc-fresh']
+  assert.ok(advertised, 'the added key must appear as a provider: ' + JSON.stringify(Object.keys(providers)))
+  assert.equal(advertised.apiKeyEnv, captured.body.ref)
+  assert.match(String(advertised.baseURL), /api\.llm\.ustc\.edu\.cn/)
+  // Deleting the key must withdraw the row it owns.
+  const del = ctx.routes.get('/plugins/dsh-ustc-provider-manager/key')
+  await del.handler({
+    method: 'DELETE', url: '/plugins/dsh-ustc-provider-manager/key?id=fresh',
+    headers: { host: '127.0.0.1:12345', 'x-dsh-pool-write': '1' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on() {},
+  }, { writeHead() {}, end() {}, on() {} })
+  const after = (piAi.entry.options.config && piAi.entry.options.config.providers) || {}
+  assert.equal(after['ustc-fresh'], undefined,
+    'the withdrawn provider row must be gone')
+})
+
+test('a hand-written provider row is never taken over by the pool', async (t) => {
+  const { apply } = await import('../index.js')
+  // The user configured ustc-mine themselves; the pool must leave it alone.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-mine': { displayName: 'mine', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'MY_OWN_ENV' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  await keysRoute.handler({
+    method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+    headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'mine', secret: 'sk-mine-secret' })); if (event === 'end') handler() },
+  }, { writeHead() {}, end() {}, on() {} })
+  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || {}
+  const mine = providers['ustc-mine']
+  assert.ok(mine, 'the existing provider must survive')
+  assert.equal(mine.apiKeyEnv, 'MY_OWN_ENV', 'the pool must not repoint a provider it does not own')
 })

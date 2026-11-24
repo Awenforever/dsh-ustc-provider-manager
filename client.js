@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.45';
+    const VERSION = '0.4.49';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -96,6 +96,7 @@ window.__ModuleLoader__.load({
     function statusColor(state) {
       if (!state) return 'var(--dsw-alias-label-secondary, #6b7280)'
       if (state.enabled === false) return 'var(--dsw-alias-label-secondary, #6b7280)'
+      if (state.hardBlocked === 'blocked') return 'var(--dsw-alias-state-error-primary, #ef4444)'
       if (state.hardBlocked === 'cooling') return 'var(--dsw-alias-state-warn-primary, #d97706)'
       if (state.hardBlocked === 'busy' || state.hardBlocked === 'rpm') return 'var(--dsw-alias-state-warn-primary, #d97706)'
       if (typeof state.softBlocked === 'string' && state.softBlocked.indexOf('wall') === 0) return 'var(--dsw-alias-state-error-primary, #ef4444)'
@@ -106,6 +107,7 @@ window.__ModuleLoader__.load({
     function statusText(state) {
       if (!state) return '未知';
       if (state.enabled === false) return '已停用';
+      if (state.hardBlocked === 'blocked') return '平台封禁';
       if (state.hardBlocked === 'cooling') return '冷却中 ' + Math.ceil(state.cooldownMs / 1000) + 's';
       if (state.hardBlocked === 'busy') return '并发已满';
       if (state.hardBlocked === 'rpm') return '触发限速';

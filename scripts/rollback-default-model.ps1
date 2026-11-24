@@ -150,13 +150,35 @@ foreach ($cfg in $targets) {
     }
     if ($providerIndex -lt 0) { $failed += 1; $summary += ('fail  ' + $cfg + ' (block has no provider line)'); continue }
 
-    $declaredForThisTarget = (Test-DeclaresProvider $cfg) -or ($cfg -eq $homePatch -and ($homeDeclared -or $profileDeclared)) -or ($cfg -ne $homePatch -and $homeDeclared)
-    if (-not $Force -and -not $declaredForThisTarget) {
-      $failed += 1
-      $summary += ('fail  ' + $cfg + ' (provider not declared under any llm-* providers map; -Force to override)')
-      continue
+    if ($cfg -eq $homePatch) {
+      # The home layer applies to EVERY profile: it may only be repointed at a provider
+      # that every profile declares, or profiles would be sent to a route they do not have.
+      $declaredForThisTarget = $true
+      if (-not $Force) {
+        $undeclared = @()
+        if (Test-Path -LiteralPath $profilesRoot) {
+          foreach ($dir in @(Get-ChildItem -LiteralPath $profilesRoot -Directory)) {
+            $patch = Join-Path $dir.FullName 'cordis.patch.yml'
+            if (-not (Test-Path -LiteralPath $patch)) { continue }
+            if (-not (Test-DeclaresProvider $patch)) { $undeclared += $dir.Name }
+          }
+        }
+        if (-not $homeDeclared -and -not (Test-DeclaresProvider $homePatch) -and $undeclared.Count -gt 0) {
+          $declaredForThisTarget = $false
+        }
+        if ($homeDeclared -and $undeclared.Count -gt 0) {
+          # Declared in the home layer itself, so every profile inherits it.
+          $declaredForThisTarget = Test-DeclaresProvider $homePatch
+        }
+        if ($undeclared.Count -gt 0) {
+          $failed += 1
+          $summary += ('fail  ' + $cfg + ' (home layer is not declared by: ' + ($undeclared -join ', ') + '; the home layer applies to every profile)')
+          continue
+        }
+      }
+    } else {
+      $declaredForThisTarget = (Test-DeclaresProvider $cfg) -or $homeDeclared
     }
-
     $lines[$providerIndex] = ($lines[$providerIndex] -replace $providerPattern, ('$1' + $Provider))
     if ($setModel -and $modelIndex -ge 0) {
       $lines[$modelIndex] = ($lines[$modelIndex] -replace $modelPattern, ('$1' + $Model))

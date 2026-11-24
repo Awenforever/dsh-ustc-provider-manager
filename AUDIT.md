@@ -453,3 +453,43 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 真宿主观察到的 key 序列（修复后预期）：`k1,k1,k2,k3,k1,k2,k2,k2,k3`，墙迁移与 429 切换均以 `finish=stop` 返回，用户无感。
 
 **第十一轮判定：1 个高危 -> 连续无高危 0/3**（单测 83/83）
+
+### 第十二轮 r12-realvm（无高危）+ r12-e2e-gaps（无高危，1 中高）v0.4.46
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 回滚脚本改 home 层时只看 -Profile 指定的那个 profile，而 home 对所有 profile 生效 -> 其它 profile 被指向未声明的 provider | 中高 | 修 | home 目标要求**所有** profile 都声明；夹具实测：p2 未声明时拒绝（exit 6，home 未改），p2 补上后放行（exit 0） |
+| `hardBlocked===blocked` 在 UI 无分支：表头把它排除出「可用」，行里却写「可用」 | 中 | 修 | statusColor/statusText 补 blocked（红 / 平台封禁） |
+| `budgetPoll.ok`/`budgetFreshness` 把冻结样本计为 fresh，失败退避不启动 | 中低 | 修 | 单独记录 `replayed`，只有真新样本才算 fresh |
+| 卡片并发色耦合在 quota snapshot 之后（滞后 15-40s） | 低 | 待办 | 需独立 5-8s 轮询 pool /state |
+| VM 上 quota 包 package.json 仍 1.1.59（运行时代码 1.3.4） | 低 | 待办 | 重装会降级；需同步三处并更新 profile 依赖 |
+| 额度->墙->路由、迁移换 key、熔断探针、会话 envelope、增删停用生效——5 条端到端路径无断言（改坏后 83 条全绿） | 中（测试） | 修 | 各补一条真实 streamImpl 用例，共新增 6 条；单测 83 -> 89 |
+
+单测 83 -> **89**。VM：selftest 6/6、tool=True、fuse=pass、budget=True。
+
+### 第十二轮 r12-adversarial（无高危，1 中高）v0.4.47
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **并发 add：落败方的 `credentials.set` 覆盖胜者 secret**（锁外预检 + set 先于 persist） | 中高 | 修 | 管理写全程进 promise 链串行锁（`withWriteLock`）；新增用例断言「并发两次不同 secret，落盘的必须是胜者那份」 |
+| secret 无字符校验：含 CR/LF/NUL 被接受并持久化，首次使用 `fetch` 抛 invalid header value | 中 | 修 | 拒绝含 C0/DEL 的 secret（`secret-contains-control-characters`） |
+| scrub 跳过 <8 字符的 secret，7 字符会明文进 /state 与 error.message | 中低 | 修 | 门槛降到 4 |
+| 额度卡把 IPv6 loopback Origin 判成跨站（`host.split(":")[0]` 得 `[`） | 中低 | 修 | 保留方括号字面量；导出 guardRequest 并加用例 |
+| `raw += chunk` 逐块解码，UTF-8 多字节跨分片被替换成 U+FFFD（label/secret 静默改写仍回 ok） | 低 | 修 | 收 Buffer 后一次性 decode；限额按字节累计 |
+| Cf/Zl 黑名单不全（U+00AD/U+180E/U+2028 存活，可造视觉同名条目） | 低 | 修 | 改用 `[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]` |
+| `ping2` 是唯一不过 guard 的路由 | 低 | 修 | 接入 guardRequest |
+
+单测 89 -> **90**；额度卡 3/3。
+
+### 第十二轮 r12-cost（1 高危）v0.4.48
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **设置页新增的 key 永远没有额度数据**：add 只写号池配置，不建 llm-pi-ai provider 行；额度卡只发现 provider 行 → 90% 墙、TTW、降级全部失效，只能等 429 | **高** | 修 | add 时同步 upsert 一个 provider 行（displayName/api/baseURL/apiKeyEnv），delete 时只撤回本插件写的那行；新增用例断言「加 key → provider 出现 → 删 key → 行消失」 |
+| 借用排序缺 `lastServedAt`：顺序请求全借给数组首把，其余 key 饿死（实测 5/5 借到 k2，k3 served=0） | 中 | 修 | 借用加轮转；用例断言 3 key 场景下每把都被借用过 |
+| 429 固定 60s 冷却：3h 峰窗打满后每 60s 复撞，整单失败 475/周 | 中 | 修 | 快照里该窗 resetAt 在未来时冷却到 resetAt（限幅到宿主 maxDelayMs） |
+| 绑定会话只按 tier 迁移，不看余量：单 key 份额被拉到 46%（1.96x 失衡） | 低 | 待办 | 冷启动排序把 headroom 并入主序 |
+
+**效率实测（审计给的数据）**：57% 需求 → 100% 服务、0 个 429、粘性 99.9%；84% 需求 → 100% 服务、429 占 0.18%、粘性 98.6%；92% 需求 → 服务 87%、整单失败 3.4%，且每次 429 时其余 key 余量都 <25%（说明是平台 3h 窗限制，不是选错 key）。
+
+**第十二轮判定：1 个高危 -> 连续无高危 0/3**（单测 92/92）

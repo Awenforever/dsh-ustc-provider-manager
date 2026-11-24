@@ -496,3 +496,21 @@ test('a long replay period does not erase a wall that is still real', () => {
   assert.ok(a.budgets['24h'], 'the window must not be pruned while its resetAt is in the future')
   assert.equal(pool.admit(now, 'conv'), pool.keys.find((key) => key.id === 'b'), 'the walled key must still be avoided')
 })
+
+test('sequential borrows rotate across every spare key', () => {
+  const pool = new KeyPool([{ id: 'bound' }, { id: 'spare1' }, { id: 'spare2' }], { concurrency: 9 })
+  // Bind the conversation to `bound`, then make it busy for the whole test.
+  assert.equal(pool.admit(1_000, 'conv').id, 'bound')
+  const boundKey = pool.keys.find((key) => key.id === 'bound')
+  boundKey.inflight = pool.limits.concurrency
+  const borrowed = []
+  for (let step = 0; step < 4; step++) {
+    const key = pool.admit(1_000 + step * 1_000, 'conv')
+    borrowed.push(key.id)
+    // The borrower finishes immediately; the binding stays.
+    pool.release(key.id)
+  }
+  const spare = new Set(borrowed)
+  assert.ok(spare.has('spare1') && spare.has('spare2'),
+    'a sequential borrower must not starve a spare key, got ' + borrowed.join(','))
+})
