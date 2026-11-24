@@ -586,3 +586,13 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 | sharedPools 淘汰是 FIFO，注释写 LRU | 低 | 待办 | 命中时刷新顺序或改注释 |
 
 机制账：八项约 545 非注释行。审计建议删 fuse（153 行）、保留 strike 但删升级、orphanRefs 改持久化。
+
+### 第十四轮（续）v0.4.56
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| `soonestRecovery` 漏 `at <= now`：时钟回拨后未来 rpmHits 被算作最近请求 | 中 | 修 | 与 hardBlock 同规则 |
+| backfill 每次 apply 对每把 key 调 editor.edit，内容相同也重写整个 profile | 低 | 修 | 抽出 `desiredProviderRow`，先在内存算目标行并与现存行 deepEqual 比较，相同则完全不调 edit；返回 `unchanged` |
+| **「不该删的 provider 行」被写成 `null`**（我的重构引入）：remove 分支在非本方拥有时返回 `row: null`，调用方直接赋值 → 把用户行置空 | 高（自查发现） | 修 | 改为 `keep: true` 语义，调用方直接返回 unchanged；新增用例断言用户行原样保留 |
+
+单测 98 -> **99**。

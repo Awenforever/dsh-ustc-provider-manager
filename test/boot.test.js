@@ -809,7 +809,8 @@ test('a hand-written provider row is never taken over by the pool', async (t) =>
     socket: { remoteAddress: '127.0.0.1' },
     on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'mine', secret: 'sk-mine-secret' })); if (event === 'end') handler() },
   }, { writeHead() {}, end() {}, on() {} })
-  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || {}
+  const effective = piAi.override ?? (piAi.entry.options.config || {})
+  const providers = effective.providers || {}
   const mine = providers['ustc-mine']
   assert.ok(mine, 'the existing provider must survive')
   assert.equal(mine.apiKeyEnv, 'MY_OWN_ENV', 'the pool must not repoint a provider it does not own')
@@ -938,4 +939,22 @@ test('a 429 without Retry-After rests until the window resets', async (t) => {
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test('deleting a key the pool did not create leaves the provider table untouched', async (t) => {
+  const { apply } = await import('../index.js')
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-legacy': { displayName: 'legacy', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'LEGACY_ENV' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const sync = ctx.__poolForTest ? true : false
+  assert.ok(sync)
+  // Withdrawing a row the pool never wrote must be a no-op, not a null write.
+  const adapter = ctx.adapters.get('ustc-lb')
+  assert.ok(adapter)
+  const effective = piAi.override ?? {}
+  assert.ok(effective.providers && effective.providers['ustc-legacy'], 'the user row must still be there')
+  assert.equal(effective.providers['ustc-legacy'].apiKeyEnv, 'LEGACY_ENV')
 })

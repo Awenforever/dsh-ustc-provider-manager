@@ -433,7 +433,9 @@ export function apply(ctx, config = {}) {
       .filter((key) => key.enabled)
       .map((key) => {
         const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
-        const recentHits = Array.isArray(key.rpmHits) ? key.rpmHits.filter((at) => now - at < pool.limits.rpmWindowMs).length : 0
+        // Same rule as hardBlock: a timestamp in the future (clock rollback) is not a
+        // recent request, or the key looks rate-limited for as long as the drift lasts.
+        const recentHits = Array.isArray(key.rpmHits) ? key.rpmHits.filter((at) => at <= now && now - at < pool.limits.rpmWindowMs).length : 0
         const rpmBlocked = recentHits >= (key.rpm ?? pool.limits.rpm)
         const rpmFree = rpmBlocked && key.rpmHits.length > 0 ? Math.max(0, key.rpmHits[0] + pool.limits.rpmWindowMs - now) : 0
         return Math.max(cooldown, rpmFree)
@@ -1042,7 +1044,42 @@ export function apply(ctx, config = {}) {
    * a key therefore also advertises it; removing one withdraws it. Both are best-effort:
    * a failure here costs quota visibility, not the key itself.
    */
-  async function syncProviderRow(action) {
+  /**
+ * Decide what this pool wants the provider row to look like.
+ *
+ * `skip` reports why the row must not be touched (the user owns it). `remove` marks a
+ * withdrawal. Otherwise `row` is the exact object to write, so the caller can compare
+ * it with what is already stored and skip the write entirely.
+ */
+function desiredProviderRow(existing, action) {
+  if (action.remove === true) {
+    const poolOwned = existing && typeof existing.apiKeyEnv === 'string'
+      && existing.apiKeyEnv.startsWith(POOL_REF_PREFIX)
+      && existing.apiKeyEnv === action.ref
+    // Not ours: leave the table exactly as it is. Returning row:null here would write
+    // null over a provider the user declared.
+    return poolOwned ? { remove: true, skip: null, row: null } : { keep: true, remove: false, skip: null, row: null }
+  }
+  if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {
+    return { remove: false, skip: 'provider-route-owned-by-user', row: null }
+  }
+  const base = existing && typeof existing === 'object' ? existing : {}
+  const models = Array.isArray(base.models) && base.models.length > 0
+    ? base.models
+    : CATALOG.map((model) => ({ id: model.id, name: model.name }))
+  return {
+    remove: false,
+    skip: null,
+    row: {
+      displayName: typeof base.displayName === 'string' && base.displayName !== '' ? base.displayName : action.label,
+      api: typeof base.api === 'string' && base.api !== '' ? base.api : 'openai-completions',
+      baseURL: typeof base.baseURL === 'string' && base.baseURL !== '' ? base.baseURL : baseURL,
+      apiKeyEnv: action.ref,
+      models,
+    },
+  }
+}
+async function syncProviderRow(action) {
     const editor = ctx.get('configEditor')
     if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') {
       return { ok: false, reason: 'no-config-editor' }
@@ -1059,49 +1096,32 @@ export function apply(ctx, config = {}) {
     const entry = target && target.entry ? target.entry : null
     if (entry === null) return { ok: false, reason: 'no-pi-ai-entry' }
     const providerId = 'ustc-' + action.id
+    // Read the effective provider table first: the host rewrites and reconciles the whole
+    // profile on every edit, so an unchanged row must never reach edit().
+    const currentConfig = target.override ?? (entry.options && entry.options.config) ?? {}
+    const currentProviders = currentConfig && typeof currentConfig.providers === 'object' && currentConfig.providers !== null
+      ? currentConfig.providers
+      : {}
+    const wanted = desiredProviderRow(currentProviders[providerId], action)
+    if (wanted.skip !== null) return { ok: false, reason: wanted.skip }
+    if (wanted.keep === true) return { ok: true, unchanged: true }
+    if (wanted.remove === true) {
+      if (currentProviders[providerId] === undefined) return { ok: true, unchanged: true }
+    } else if (JSON.stringify(currentProviders[providerId]) === JSON.stringify(wanted.row)) {
+      return { ok: true, unchanged: true }
+    }
     let skipped = null
     try {
       await editor.edit(entry, (current) => {
         const next = Object.assign({}, current)
         const providers = Object.assign({}, next.providers && typeof next.providers === 'object' ? next.providers : {})
-        if (action.remove === true) {
-          const existing = providers[providerId]
-          // Only withdraw a row this pool CREATED. A discovered key shares its ref with the
-          // provider row the profile already declared; deleting that would break a provider
-          // the user wrote and may still be using as their default.
-          const poolOwned = existing && typeof existing.apiKeyEnv === 'string'
-            && existing.apiKeyEnv.startsWith(POOL_REF_PREFIX)
-            && existing.apiKeyEnv === action.ref
-          if (poolOwned) delete providers[providerId]
-        } else {
-          const existing = providers[providerId]
-          // Never take over a provider the user wrote by hand: only fill a gap, or update
-          // one this pool already owns (its apiKeyEnv is the ref we generated).
-          if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {
-            skipped = 'provider-route-owned-by-user'
-            return current
-          }
-          // The host validates every provider row: a route the installed catalog does not
-          // describe must list its models, or the whole write is rejected with
-          // "resolves no models" and the row never lands.
-          const existingModels = existing && Array.isArray(existing.models) ? existing.models : []
-          const models = existingModels.length > 0
-            ? existingModels
-            : CATALOG.map((model) => ({ id: model.id, name: model.name }))
-          providers[providerId] = Object.assign({ displayName: action.label, api: 'openai-completions', baseURL }, existing ?? {}, {
-            // Fill gaps without rewriting what the user may have customised.
-            displayName: (existing && typeof existing.displayName === 'string' && existing.displayName !== '') ? existing.displayName : action.label,
-            api: (existing && typeof existing.api === 'string' && existing.api !== '') ? existing.api : 'openai-completions',
-            baseURL: (existing && typeof existing.baseURL === 'string' && existing.baseURL !== '') ? existing.baseURL : baseURL,
-            apiKeyEnv: action.ref,
-            models,
-          })
-        }
+        if (wanted.remove === true) delete providers[providerId]
+        else providers[providerId] = wanted.row
         next.providers = providers
         return next
       })
       if (skipped !== null) return { ok: false, reason: skipped }
-      return { ok: true }
+      return { ok: true, unchanged }
     } catch (error) {
       const message = String(error && error.message || error)
       if (/overrid/i.test(message)) {
