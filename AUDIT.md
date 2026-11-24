@@ -493,3 +493,29 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 **效率实测（审计给的数据）**：57% 需求 → 100% 服务、0 个 429、粘性 99.9%；84% 需求 → 100% 服务、429 占 0.18%、粘性 98.6%；92% 需求 → 服务 87%、整单失败 3.4%，且每次 429 时其余 key 余量都 <25%（说明是平台 3h 窗限制，不是选错 key）。
 
 **第十二轮判定：1 个高危 -> 连续无高危 0/3**（单测 92/92）
+
+### 第十三轮 r13-day2（1 高危）v0.4.50
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **删除「自动发现」的 key 会删掉用户自己写的 pi-ai provider 行**（remove 分支只比 apiKeyEnv，发现的 key 与用户行共用同一 ref） | **高** | 修 | 只撤回 `apiKeyEnv` 以 `USTC_POOL_` 开头且等于本插件 ref 的行；用例断言「删 alice 后 ustc-alice 仍在」并验证构造回旧逻辑会变红 |
+| R12 的补行只在 add 时执行：0.4.47 及以前加的 key 仍无额度数据（存量用户未修） | 中 | 修 | apply 时幂等补齐缺失的 provider 行；用例断言「已有 key 重启后出现 provider 行」 |
+| R12 的「429 冷却到 resetAt」被 `retryReportCapMs()` 夹回 60s，修复等同无效 | 中 | 修 | 自身冷却上限改 6h，只把 providerRetryAfterMs 限幅到宿主 maxDelayMs |
+| `{ok:false,blocked:false}` 被当「平台未封」→ 清掉 platformBlocked，被封 key 立即可选 | 中 | 修 | 只有 `ok===true` 才能清；ok:false 视为无裁决 |
+| 删发现的 key 时旧 secret 不删也不进 orphans | 中低 | 待办 | 需按「是否仍被任何 provider 声明」判定并记 orphan |
+| 池状态全内存，重启后 platformBlocked/冷却/粘性丢失，首个请求可能打到刚被封的 key | 低 | 待办 | 启动先取一次快照，或把 blocked/cooldown 落盘 |
+
+单测 93 -> **95**。
+
+### 第十三轮 r13-firstrun（1 高危：发布/文档缺口）v0.4.51
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **README 唯一的安装命令在干净机器上必然失败**（npm 未发布、GitHub 仓库不存在、dsh 不在 PATH、仓内只有 0.2.0 旧 tgz） | **高（发布/文档）** | 修 | 改写为「本地 tarball 安装」：给出 tgz 真名、`dsh.cmd` 绝对路径、`npm pack` 自建方法、安装后版本核对；发布那一步仍留在审计门之后 |
+| 0 把 Key 时 `NO_KEY` 只回英文 “no key is configured” | 中高 | 修 | 改为「号池里还没有 Key：打开 设置 → USTC 号池 → 添加 Key 后再试」 |
+| 打错 Key 只显示「冷却中 600s」，AUTH 不渲染 | 中高 | 修 | statusText 增加 AUTH→「密钥无效或无权限」、MISSING_CREDENTIAL→「凭据缺失」、QUOTA→「额度已耗尽」 |
+| 残留凭据导致同名 Key 永久加不回来，而 `/state.orphans` 客户端不渲染 | 中 | 修 | 设置页显示残留凭据列表与说明；占用文案不再断言「另一把 Key」 |
+| 加 Key 成功但 provider 行写不进去时仍只回 `ok:true` | 中 | 修 | 响应带 `warning: quota-unavailable`，界面显示「已添加，但额度数据不可用（撞墙防护暂不生效）」 |
+| 新 Key 状态恒为「额度未知」，界面无验证入口 | 中 | 待办 | 建议加 1-token 探针按钮 |
+
+运行时代码本身未发现高危；干净 profile 的 add→provider 行→quota 发现链路实测成立。

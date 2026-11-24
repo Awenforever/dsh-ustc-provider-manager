@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.49';
+    const VERSION = '0.4.51';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
       const map = {
         'label-and-secret-required': '名称和 API Key 都不能为空',
         'duplicate-id': '这个名称已经存在（忽略大小写）',
-        'credential-name-in-use': '这个凭据名已被另一把 Key 使用',
+        'credential-name-in-use': '这个凭据名已被占用（可能是另一把 Key，或残留的凭据；见上方提示）',
         'credentials-unavailable': '凭据服务不可用，无法保存 Key',
         'persist-failed': '写入配置失败，已回滚',
         'config-overridden': '号池配置被上层（$DSH_HOME/cordis.patch.yml）覆盖，无法写入。请把插件配置移到 profile 层，或从 home 层删除对应条目',
@@ -108,6 +108,13 @@ window.__ModuleLoader__.load({
       if (!state) return '未知';
       if (state.enabled === false) return '已停用';
       if (state.hardBlocked === 'blocked') return '平台封禁';
+      // The reason a key is resting matters: "冷却中 600s" alone does not tell a user
+      // that their secret is wrong.
+      if (state.lastError && typeof state.lastError.code === 'string') {
+        if (state.lastError.code === 'AUTH') return '密钥无效或无权限';
+        if (state.lastError.code === 'MISSING_CREDENTIAL') return '凭据缺失';
+        if (state.lastError.code === 'QUOTA') return '额度已耗尽';
+      }
       if (state.hardBlocked === 'cooling') return '冷却中 ' + Math.ceil(state.cooldownMs / 1000) + 's';
       if (state.hardBlocked === 'busy') return '并发已满';
       if (state.hardBlocked === 'rpm') return '触发限速';
@@ -225,7 +232,10 @@ window.__ModuleLoader__.load({
           setSecret('');
           // Echo what the user typed (the server may normalise or truncate the label).
           const saved = (Array.isArray(body.keys) ? body.keys : []).find((entry) => entry && entry.id === body.id)
-          setMessage({ kind: 'ok', text: '已添加 ' + ((saved && saved.label) || body.id) + '（凭据 ' + body.ref + '）' });
+          const added = (saved && saved.label) || body.id
+          setMessage(body.warning
+            ? { kind: 'warn', text: '已添加 ' + added + '，但额度数据不可用（' + failText(body.warning) + '）：撞墙防护暂不生效' }
+            : { kind: 'ok', text: '已添加 ' + added + '（凭据 ' + body.ref + '）' });
           await refresh();
         } catch (error) {
           setMessage({ kind: 'err', text: '添加失败：' + failText(error.reason) });
@@ -325,6 +335,11 @@ window.__ModuleLoader__.load({
         return '熔断未触发 · 连续失败 ' + fuse.failures + ' / ' + fuse.threshold
       })());
 
+      const orphans = extra && Array.isArray(extra.orphans) ? extra.orphans : []
+      const orphanLine = orphans.length === 0 ? null : h('div', { style: STYLE.hint, role: 'status' },
+        '发现 ' + orphans.length + ' 个没有对应 Key 的残留凭据（' + orphans.join('、') + '）。'
+        + '它们会占用同名 Key 的凭据名；如确认无用，可让管理员在凭据服务里删除。')
+
       const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       const budgetLine = budget === null ? null : h('div', { style: STYLE.hint },
         budget.ok === false
@@ -351,6 +366,7 @@ window.__ModuleLoader__.load({
             + (extra && Number.isFinite(extra.stickySize) ? ' · 粘性 ' + extra.stickySize : ''))),
         h('div', { style: STYLE.hint }, 'Key 保存在本机凭据服务，界面与日志都不显示明文。号池按并发与额度自动挑选，撞墙前自动迁移。'),
         stateStale ? h('div', { style: STYLE.hint, role: 'status' }, '运行状态刷新失败：下面显示的是最后一次成功读取的值') : null,
+        orphanLine,
         fuseLine,
         migrationLine,
         h('table', { style: STYLE.table },

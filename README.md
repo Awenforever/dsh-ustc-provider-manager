@@ -22,9 +22,23 @@ before the key runs out of quota.
 
 ## Install
 
+This package is distributed as a local tarball (`dsh-ustc-provider-manager-<version>.tgz`)
+built from this repository, not from the npm registry. Install it with the Harness CLI,
+pointing at the file you built or downloaded:
+
 ```
-dsh plugin --profile desktop add dsh-ustc-provider-manager
+dsh plugin --profile desktop add <path-to>/dsh-ustc-provider-manager-<version>.tgz
 ```
+
+If `dsh` is not on your PATH, call the CLI inside the app installation:
+`<app>/resources/runtime/cli/bin/dsh.cmd`. You can also use
+**Settings → Plugins → add from a local package** and pick the same tarball.
+
+Build the tarball yourself with `npm pack` in this directory; the archive contains
+`index.js`, `pool.js`, `upstream.js`, `client.js`, `version.js`,
+`cordis.patch.yml`, `README.md`, `LICENSE`, `docs-*.md` and `scripts/` — no tests.
+After installing, open **Settings → USTC 号池**: the header shows the running version, which
+must match the tarball you installed.
 
 Restart the app once after installing a host plugin. Then pick `USTC 号池` as the
 provider for the model you want, or keep your existing provider as the default and

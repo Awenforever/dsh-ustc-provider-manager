@@ -548,7 +548,9 @@ export function apply(ctx, config = {}) {
       })
     }
     const signal = options.signal
-    if (pool.keys.length === 0) throw new UpstreamError('no key is configured', { code: 'NO_KEY' })
+    if (pool.keys.length === 0) {
+      throw new UpstreamError('号池里还没有 Key：打开 设置 → USTC 号池 → 添加 Key 后再试', { code: 'NO_KEY' })
+    }
     const scope = typeof options.sessionId === 'string' ? options.sessionId : null
     // admit() binds a conversation that had no key yet. That provisional binding must
     // not outrank the key that really answered: otherwise a new conversation whose first
@@ -727,7 +729,9 @@ export function apply(ctx, config = {}) {
               ? 60 * 1000
               : (serverWait !== null
                 ? Math.min(Math.max(serverWait, 5_000), capMs)
-                : (Number.isFinite(resetWait) && resetWait > 0 ? Math.min(resetWait, capMs) : undefined))
+                // The window reset is OUR own rest, not a delay we ask the host to wait:
+                // clamping it to maxDelayMs would put the key back before the window opens.
+                : (Number.isFinite(resetWait) && resetWait > 0 ? Math.min(resetWait, 6 * 3600_000) : undefined))
           pool.onRateLimited(key.id, Date.now(), restMs, status)
         }
         // Once bytes reached the caller a retry would duplicate the answer, so the
@@ -873,9 +877,14 @@ export function apply(ctx, config = {}) {
             windows[window.id] = { used: 0, limit: window.limit, resetAt: window.resetAt, state: 'resetting', stale: false }
           }
         }
-        if (typeof entry.blocked === 'boolean') {
+        // Only a successful read may clear a block: quota's failure path always reports
+        // blocked:false, which would un-ban a key the platform just banned.
+        if (entry.ok === true && typeof entry.blocked === 'boolean') {
           idsWithBlockedFlag.add(id)
           if (entry.blocked === true) blockedIds.add(id)
+        } else if (entry.blocked === true) {
+          idsWithBlockedFlag.add(id)
+          blockedIds.add(id)
         }
         if (Object.keys(windows).length > 0) observations[id] = windows
       }
@@ -1036,8 +1045,13 @@ export function apply(ctx, config = {}) {
         const providers = Object.assign({}, next.providers && typeof next.providers === 'object' ? next.providers : {})
         if (action.remove === true) {
           const existing = providers[providerId]
-          // Only withdraw a row this pool owns: one whose credential is the ref we wrote.
-          if (existing && existing.apiKeyEnv === action.ref) delete providers[providerId]
+          // Only withdraw a row this pool CREATED. A discovered key shares its ref with the
+          // provider row the profile already declared; deleting that would break a provider
+          // the user wrote and may still be using as their default.
+          const poolOwned = existing && typeof existing.apiKeyEnv === 'string'
+            && existing.apiKeyEnv.startsWith(POOL_REF_PREFIX)
+            && existing.apiKeyEnv === action.ref
+          if (poolOwned) delete providers[providerId]
         } else {
           const existing = providers[providerId]
           // Never take over a provider the user wrote by hand: only fill a gap, or update
@@ -1141,6 +1155,21 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.effect(() => {
+    // Backfill: keys added before the pool started advertising them still have no quota
+    // data. Reconcile once per apply so an upgrade fixes them without user action.
+    if (keys.length > 0) {
+      void (async () => {
+        let fixed = 0
+        for (const key of pool.keys) {
+          if (typeof key.credential !== 'string' || !key.credential.startsWith(POOL_REF_PREFIX)) continue
+          const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential })
+          if (result.ok) fixed += 1
+          else note({ kind: 'provider-row-skipped', id: key.id, reason: result.reason })
+        }
+        if (fixed > 0) note({ kind: 'provider-rows-reconciled', count: fixed })
+      })().catch(() => { /* advertising is best-effort */ })
+    }
+
     const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
     note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
     return () => {
@@ -1799,7 +1828,16 @@ export function apply(ctx, config = {}) {
       const advertised = await syncProviderRow({ id, label, ref })
       if (!advertised.ok) note({ kind: 'provider-row-skipped', id, reason: advertised.reason })
       note({ kind: 'key-added', id, ref })
-      json(response, { ok: true, id, ref, persisted: true, keys: currentKeys() })
+      json(response, {
+        ok: true,
+        id,
+        ref,
+        persisted: true,
+        // A key whose provider row could not be written still works, but has no quota
+        // data; saying so beats a silent "added" followed by "额度未知" forever.
+        ...(advertised.ok ? {} : { warning: 'quota-unavailable: ' + advertised.reason }),
+        keys: currentKeys(),
+      })
     }
   }
 

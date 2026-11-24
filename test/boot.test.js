@@ -809,3 +809,46 @@ test('a hand-written provider row is never taken over by the pool', async (t) =>
   assert.ok(mine, 'the existing provider must survive')
   assert.equal(mine.apiKeyEnv, 'MY_OWN_ENV', 'the pool must not repoint a provider it does not own')
 })
+
+test('deleting a discovered key leaves the profile provider alone', async (t) => {
+  const { apply } = await import('../index.js')
+  // A profile that already declares ustc-alice: the pool discovers it at start-up.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-alice': { displayName: 'alice', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_ALICE_API_KEY' },
+      'ustc-bob': { displayName: 'bob', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_BOB_API_KEY' },
+    } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_ALICE_API_KEY', 'sk-alice')
+  ctx.credentials.set('USTC_BOB_API_KEY', 'sk-bob')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, {})
+  assert.ok(ctx.__poolForTest.keys.some((key) => key.id === 'alice'), 'the discovered key should exist')
+  const del = ctx.routes.get('/plugins/dsh-ustc-provider-manager/key')
+  await del.handler({
+    method: 'DELETE', url: '/plugins/dsh-ustc-provider-manager/key?id=alice',
+    headers: { host: '127.0.0.1:12345', 'x-dsh-pool-write': '1' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on() {},
+  }, { writeHead() {}, end() {}, on() {} })
+  assert.ok(!ctx.__poolForTest.keys.some((key) => key.id === 'alice'), 'the delete must reach the pool')
+  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || (piAi.override && piAi.override.providers) || {}
+  assert.ok(providers['ustc-alice'], 'a provider the user declared must survive a pool delete :: ' + JSON.stringify(Object.keys(providers)))
+  assert.equal(providers['ustc-alice'].apiKeyEnv, 'USTC_ALICE_API_KEY')
+})
+
+test('an existing pool key gets its provider row on restart', async (t) => {
+  const { apply } = await import('../index.js')
+  // A key added before the pool advertised itself: config has it, providers do not.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_POOL_OLD_API_KEY', 'sk-old')
+  // No explicit keys: discovery would not find it, so hand the pool the configured list.
+  apply(ctx, { keys: [{ id: 'old', label: 'old', credential: 'USTC_POOL_OLD_API_KEY' }], managed: true })
+  // The backfill is asynchronous; give it a tick.
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || (piAi.override && piAi.override.providers) || {}
+  assert.ok(providers['ustc-old'], 'an existing pool key must be advertised on restart: ' + JSON.stringify(Object.keys(providers)))
+})
