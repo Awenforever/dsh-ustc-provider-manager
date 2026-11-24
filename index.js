@@ -1005,8 +1005,10 @@ export function apply(ctx, config = {}) {
     let rows = []
     try { rows = editor.configuration() } catch { return false }
     for (const row of Array.isArray(rows) ? rows : []) {
-      const name = row && row.entry && row.entry.options ? row.entry.options.name : null
-      if (name !== 'ustc-provider-manager') continue
+      const entry = row && row.entry ? row.entry : null
+      const options = entry && entry.options ? entry.options : {}
+      const marks = [options.id, options.name].filter((value) => typeof value === 'string')
+      if (!marks.includes('ustc-provider-manager') && !marks.includes('dsh-ustc-provider-manager')) continue
       const config = row.override ?? (row.entry && row.entry.options ? row.entry.options.config : null)
       const keys = config && Array.isArray(config.keys) ? config.keys : []
       if (keys.some((key) => key && key.credential === ref)) return true

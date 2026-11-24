@@ -852,3 +852,26 @@ test('an existing pool key gets its provider row on restart', async (t) => {
   const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || (piAi.override && piAi.override.providers) || {}
   assert.ok(providers['ustc-old'], 'an existing pool key must be advertised on restart: ' + JSON.stringify(Object.keys(providers)))
 })
+
+test('the persisted-config check recognises the real loader row name', async (t) => {
+  const { apply } = await import('../index.js')
+  const ctx = stubContext(PI_AI_ROWS)
+  t.after(() => ctx.disposeAll())
+  // The host names the row 'dsh-ustc-provider-manager', not the bare id.
+  ctx.fiber = { entry: { options: { id: 'dsh-ustc-provider-manager', name: 'dsh-ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [{ id: 'alice', label: 'alice', credential: 'USTC_ALICE_API_KEY' }], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  // Add a key whose persist will fail, so the cleanup path consults the persisted config.
+  ctx.configEditor.edit = async () => { throw new Error('disk full') }
+  const captured = { body: null }
+  await keysRoute.handler({
+    method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+    headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'bob', secret: 'sk-bob-secret' })); if (event === 'end') handler() },
+  }, { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+  assert.equal(captured.body.ok, false)
+  // Nothing references bob's ref, so it must be withdrawn rather than left stranded.
+  const stored = await ctx.credentials.resolve('USTC_POOL_BOB_API_KEY')
+  assert.equal(stored, undefined, 'an unreferenced ref must not be left behind')
+})
