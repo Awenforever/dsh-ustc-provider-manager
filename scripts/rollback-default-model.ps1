@@ -4,14 +4,21 @@
 # home layer ($DSH_HOME/cordis.patch.yml) is applied after any profile layer. This script
 # edits the highest-precedence occurrence and verifies by replaying the composed result.
 #
-# Usage:
-#   powershell -File rollback-default-model.ps1
-#   powershell -File rollback-default-model.ps1 -Profile desktop
-#   powershell -File rollback-default-model.ps1 -DryRun
-#   powershell -File rollback-default-model.ps1 -Model <id>
+# Usage (one target must be named):
+#   powershell -File rollback-default-model.ps1 -Profile desktop -Provider <direct-provider>
+#   powershell -File rollback-default-model.ps1 -Profile desktop -Provider <p> -DryRun
+#   powershell -File rollback-default-model.ps1 -Profile desktop -Provider <p> -Model <id>
+#   powershell -File rollback-default-model.ps1 -AllProfiles -Provider <p>   # every profile
 #
-# Exit codes: 0 ok, 2 nothing to do, 3 missing target, 4 provider not declared,
-#             5 verification failed, 6 partial failure.
+# The home layer is written too when it already declares the provider, because it wins
+# over any profile. -AllProfiles touches every profile that declares agent-default-model.
+#
+# Exit codes: 0 ok, 2 no -Profile (refused), 3 missing target, 5 verification failed,
+#             6 partial failure (includes "target does not declare the provider"; pass
+#             -Force to write it anyway).
+#
+# Uninstalling the plugin requires rolling the default model back FIRST: the default model
+# would otherwise still point at the pool provider, which no longer exists.
 param(
   [string]$Provider = 'ustc-flh',
   [string]$Model = '',

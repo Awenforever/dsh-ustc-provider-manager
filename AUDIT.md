@@ -1225,3 +1225,17 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 单测 149/149；额度卡 41/41。
 
 **第二十八轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第二十八轮 audit28-release（判定：不能发布；1 高危）v0.4.100 / 额度卡 1.3.28
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **README 安装示例仍 pin `1.3.24`**（包已是 1.3.26）→ 照 README 装到缺修复的旧版；`npm view` 1.3.24/1.3.26 均 404、无 tag。**与第 27 轮同一个高危，版本 bump 再次失配** | **高（发布/文档）** | 修 | 安装示例去掉版本 pin（指向 `dsh-ustc-quota` / 仓库）；新增守卫「README 不得 pin 与包版本不同的安装版本」，把 1.3.24 放回即红 |
+| 包内 README 链接 `docs/RELEASE_ACCEPTANCE.md` 未入包；`scripts.shot:card` 指向未入包脚本 | 中 | 修 | 链接改为代码引用并注明不在包内；删除该 script 条目 |
+| 回滚脚本 Usage 三条示例省 `-Profile`（照抄即 exit 2）；退出码表写 4 实为 6；未写卸载前置 | 中 | 修 | Usage 全部带 `-Profile`（并给 `-AllProfiles` 用法）；退出码表改为 2/3/5/6；补卸载前置说明 |
+| **VM 桌面版视觉验收未完成**：headless Edge 报 `Multiple targets are not supported`，Electron CDP 不支持 `Target.createTarget`；只验到路由/数据链且是 `dsh web` 非桌面形态 | 待办（发布阻塞） | 待办 | 需用真桌面窗口截图验收 |
+| 发布前还需：冻结 commit 打 tag、npm publish、GitHub release、按冻结 commit 重打包、覆盖升级与 home 层遮挡回滚回归 | 待办（发布阻塞） | 待办 | — |
+
+干净 profile 全链路已跑通：`plugin add`×2 exit 0 → `dsh web` 起 57028 → `/state.version` 与 `snapshot.pluginVersion` 正确 → `POST /keys` 200 且 provider 行含 models → selftest 派发到新 key → DELETE 200 且 provider 行/orphans 清空 → 回滚 exit 0 → remove×2 exit 0。回滚退出码 2/6/0 与「未声明不改文件」成立。
+
+**第二十八轮判定：2 个高危（相邻行为 + 发布文档）-> 连续无高危 0/3**
