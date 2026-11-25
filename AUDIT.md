@@ -1144,3 +1144,10 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 审计用 AST 扫了 20 个文件 / 1326 函数 / 12794 引用，唯一的不可见引用就是 `buildTokenworksSnapshot → settings`；同一脚本回跑 1.3.21 报 3 处（上轮 500 根因），1.3.19/20 干净——不是漏报。
 
 **第二十六轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 第二十六轮部署验证（2026-11-26 02:00）
+
+- VM 部署 **0.4.96 / 额度卡 1.3.24**，插件自身状态正确：`version=0.4.96`、`fuse=pass failures=0`、`budget={"ok":true,"keys":3}`、三 key `fresh`、`cooldownMs=0`、`quota=1.3.24 keys=3`。
+- `selftest 0/6` **不是插件缺陷**：上游网关返回 `litellm.BadGatewayError: OpenAIException - Error code: 502`，三把 key 同一报错。`/key/info` 端点正常（quota 三窗到账），只有模型调用 502。
+- 这期间号池行为**正确**：重试、跨 key 切换、连续 6 次失败后熔断（`failures=6`），`/reset` 后恢复 `pass`。熔断在真实上游故障下按设计工作。
+- 待上游恢复后需补跑 `selftest` 与工具调用验证。
