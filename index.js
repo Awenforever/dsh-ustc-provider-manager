@@ -211,6 +211,9 @@ export function apply(ctx, config = {}) {
     ? config.baseURL.trim()
     : DEFAULT_BASE_URL
   /** How long a request may wait for a slot when every key is saturated. */
+  // Debug drills may outlive a reload; clear them so a torn-down instance is not kept
+  // alive by a two-minute timer that still holds a pool reference.
+  const holdTimers = new Set()
   const debugRoutes = config.debug === true
   const queueTimeoutMs = Number.isFinite(config.queueTimeoutMs) && config.queueTimeoutMs >= 0
     ? config.queueTimeoutMs
@@ -1794,6 +1797,9 @@ async function syncProviderRow(action) {
     return () => {
       stopped = true
       if (timer !== null) clearTimeout(timer)
+      // A /hold drill keeps a pool reference until its timer fires; drop those now.
+      for (const holdTimer of holdTimers) clearTimeout(holdTimer)
+      holdTimers.clear()
     }
   }, 'dsh-ustc-provider-manager: budget poller')
 
@@ -2064,9 +2070,11 @@ async function syncProviderRow(action) {
       if (key === undefined) { json(response, { ok: false, reason: 'no-key' }); return }
       const now = Date.now()
       for (let i = 0; i < count; i += 1) pool.record(key, now)
-      setTimeout(() => {
+      const holdTimer = setTimeout(() => {
+        holdTimers.delete(holdTimer)
         for (let i = 0; i < count; i += 1) pool.release(key.id)
       }, ms)
+      holdTimers.add(holdTimer)
       json(response, { ok: true, id, held: count, ms, inflight: key.inflight })
     },
   }), 'dsh-ustc-provider-manager: hold route')

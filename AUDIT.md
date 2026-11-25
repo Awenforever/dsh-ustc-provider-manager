@@ -1336,3 +1336,23 @@ warning: the payload wrote no marker within 180 s
 **运维教训**：测试机上由审计启动的调试实例会残留并占用端口；`launch-test.ps1` 属于共享夹具，被审计改写后必须复原。
 
 教训：`Test-NetConnection -Port` 在服务假死时会返回 True（TCP 握手由内核队列应答），判断 guest 是否可用必须用真实 connect 或应用层握手（SSH banner）。
+
+### 第三十一轮 audit31-longrun（0 高危）v0.4.105
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| `/hold` 调试路由的 120s 定时器不随 dispose 清理，会拖住 pool 引用 | 低 | 修 | 定时器登记进 `holdTimers`，dispose 时统一 `clearTimeout` |
+| 配额 origin 黑洞时每次 re-apply 留 1 个 25s fetch timer + socket（20 次→21，26s 后归零） | 低（边界） | 记录 | 仅探测地址不可达时出现，26s 自愈；支持形态不触发 |
+
+**长跑（本地隔离，真 tgz 0.4.104）**：05:05:05→06:04:08 高频段 59m03s，**19,142 管理请求 0 错误**（p50 22ms / p95 188ms / max 847ms），656 次 selftest 全 ok。
+稳态 10 分钟：WS 248.84→250.09MB 后钉住，句柄 251–258（斜率 -0.06/min），线程 14–15。
+
+**注入自愈**：停用 k2 → 10 次 0 命中；恢复 → 6 次中 2 次；k3 weight=4 → 8 并发分布 6/1/1，40 次 re-apply 后仍 w4；注入 3h 95% 墙 → `from=k3,to=k2,reason=better-tier,ratio=0.95`；40 次 re-apply 80/80 写 ok。
+
+**计时器**：静态 index.js 9×setTimeout / 0×setInterval / 5×clearTimeout；动态 100 次 apply/dispose → live timer 0、handle 1、heap 12.21→12.22MB；100 条流 → timer/abort-listener delta 0。
+
+**sticky 上限**：65 → 600 次唯一 scope 后封顶 512，600/600 成功，最旧 88 条被驱逐，`/state.log` 恒 ≤40。
+
+**真机部分未核实**（VM guest 服务面卡死，非插件缺陷）。
+
+**第三十一轮判定：0 个高危（两份审计一致）-> 连续无高危 2/3**
