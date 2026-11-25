@@ -2113,8 +2113,11 @@ async function syncProviderRow(action) {
       const url = new URL(request.url, 'http://localhost')
       const count = Math.min(12, Math.max(1, Number(url.searchParams.get('n')) || 5))
       const started = Date.now()
+      // An explicit scope lets a caller check stickiness; without one every probe invents
+      // its own, which is why a scope-based end-to-end check once proved nothing.
+      const fixedScope = url.searchParams.get('scope')
       const results = await Promise.all(Array.from({ length: count }, async (_unused, index) => {
-        const scope = 'selftest-' + started + '-' + index
+        const scope = fixedScope !== null && fixedScope !== '' ? fixedScope : 'selftest-' + started + '-' + index
         const options = {
           provider: PROVIDER,
           model: 'deepseek-v4-flash-ascend',

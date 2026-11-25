@@ -1022,3 +1022,11 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 发现方式：部署 0.4.88 后 `selftest=4/6`，查 `/state` 得 `wjh lastError={"code":"INVALID_REQUEST","status":422,"message":"upstream rejected the request (422): {...ExceededBudget: Key over 3h budget. Spend=$30.0267, Limit=$30.00...}"}`。
 
 单测 142 -> **143**。
+
+### 第二十四轮（续）v0.4.90
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 我的端到端粘性测试是**假信号**：`/selftest` 自造 scope、不认我传的 `scope` 参数，所以「同一会话拿到不同 key」不是产品缺陷 | 验收方法问题 | 修 | 给 `/selftest` 加 `scope` 参数（仅 debugRoutes）；真机复测 `convA=wmw,wmw,wmw` |
+
+**真机端到端（0.4.90）**：`convA=wmw,wmw,wmw`（三轮同 key，粘性成立）；`convB=wmw`（顺序会话同 key 属最小负载选择，非缺陷）；`convC_parallel=wmw,lja,wmw,lja`（4 并发跨 2 个可用 key，wjh 已因 QUOTA 冷却被正确排除）；`stickySize=24`（上限 512，FIFO 淘汰，非泄漏）。
