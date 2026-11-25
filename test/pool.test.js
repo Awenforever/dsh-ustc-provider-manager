@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { KeyPool, eligibility, DEFAULT_LIMITS } from '../pool.js'
+import { KeyPool, eligibility, budgetFreshness, DEFAULT_LIMITS } from '../pool.js'
 
 const keys = (overrides = {}) => [
   { id: 'wmw', label: 'wmw', ...overrides },
@@ -525,4 +525,17 @@ test('a backwards clock still updates the wall', () => {
   assert.ok(key.budgets['24h'], 'the sample must be recorded')
   assert.equal(Math.round(key.budgets['24h'].ratio * 100), 95,
     'a negative dt must not drop the sample: ' + JSON.stringify(key.budgets['24h']))
+})
+
+test('a replayed sample does not make the key look fresh', () => {
+  const pool = new KeyPool([{ id: 'r' }], {})
+  const now = 5_000_000
+  pool.updateBudgets({ r: { '24h': { used: 10, limit: 100 } } }, now)
+  const freshness = (at) => budgetFreshness(pool.keys[0], pool.limits, at)
+  assert.equal(freshness(now), 'fresh')
+  // A frozen replay carries the last known value; it is not new evidence.
+  const later = now + pool.limits.budgetFreshMs + 1_000
+  pool.updateBudgets({ r: { '24h': { used: 10, limit: 100, frozen: true } } }, later)
+  assert.equal(freshness(later), 'stale',
+    'a replayed sample must not report fresh')
 })

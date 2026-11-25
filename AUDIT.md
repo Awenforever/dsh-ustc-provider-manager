@@ -999,3 +999,16 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 trip、strikes 0；恢复后首请求 16/16 OK；真故障 5×500 精确 trip（ra=59973，0 上游）。
 
 **第二十三轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第二十四轮 audit24-realdeploy（无高危，2 中）v0.4.88
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| frozen/stale 样本仍推进 `budgetAt` → 显示 `fresh`，与 `budgetPoll.ok=false` 自相矛盾（真机 20:31 实测 `keys=2` 而三 key 全 fresh） | 中低 | 修 | 冻结样本不刷新 budgetAt，自然老化；用例「回放样本 120s 后必须为 stale」，未修即红 |
+| 额度卡三处版本漂移：运行 1.3.19 / package 1.1.59 / lock 1.1.15（VM 覆盖文件式部署） | 中·部署 | 待办（发布时用 tarball 正规安装） | VM 元数据，非发布包内容 |
+| 号池仅 junction 挂载，不在 dependencies / lock 中 | 中·部署 | 待办 | pnpm install + prune 后默认模型会不可用 |
+| VM profile `debug: true` 生效，`/trip` `/hold` 等副作用路由对同机进程开放 | 低·部署 | 待办 | 测试机配置，发布默认 false |
+
+真机复核：8/8 运行时文件 sha256 与仓库全等；`/state.version=0.4.87`、quota 1.3.19；六并发 4.9–6.6s 全 served；近 3h 日志 LB_TRIPPED/strike/fuse-tripped 命中 0；伪 Host/Origin/Sec-Fetch-Site 均 403；`/state`、`/keys` 无密钥。
+
+单测 141 -> **142**。

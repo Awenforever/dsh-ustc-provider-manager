@@ -311,6 +311,7 @@ export class KeyPool {
       let worstTtw = null
       let worstRate = null
       let validCount = 0
+      let lastSampleFrozen = null
       for (const windowId of Object.keys(incoming)) {
         const sample = incoming[windowId]
         if (!sample || !Number.isFinite(sample.used) || !Number.isFinite(sample.limit) || sample.limit <= 0) continue
@@ -345,6 +346,8 @@ export class KeyPool {
         // A backwards clock cannot measure a rate: keep the previous one and update only
         // the value, or the projection would claim the quota burns in milliseconds.
         const measuredDt = clockRolledBack ? null : dt
+        validCount += 1
+        lastSampleFrozen = frozen
         const budgetEntry = {
           used: sample.used,
           limit: sample.limit,
@@ -382,7 +385,9 @@ export class KeyPool {
           }
         }
       }
-      if (validCount > 0) key.budgetAt = now
+      // A frozen sample is the last known value, not fresh evidence: advancing budgetAt
+      // on it reports "fresh" while the poll itself failed.
+      if (validCount > 0 && lastSampleFrozen !== true) key.budgetAt = now
       // A window id the provider no longer reports must not live forever in state():
       // bound the history to a few freshness periods.
       for (const id of Object.keys(key.budgets)) {
