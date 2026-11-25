@@ -95,8 +95,30 @@ if ($removed -gt 0) {
 }
 if ($credLines.Count -gt 0) {
   Copy-Item -LiteralPath $credFile -Destination ($credFile + '.bak-cleanup-' + $stamp) -Force
-  $rest = @([IO.File]::ReadAllLines($credFile) | Where-Object { $_ -notmatch '^\s*USTC_POOL_' })
-  [IO.File]::WriteAllLines($credFile, $rest, $utf8)
+  $rest = [IO.File]::ReadAllLines($credFile) | Where-Object { $_ -notmatch '^\s*USTC_POOL_' }
+  # An empty mapping must stay a mapping: a bare "refs:" parses as null and every later
+  # credential write fails with "Expected YAML collection at refs".
+  $fixed = New-Object System.Collections.Generic.List[string]
+  $restArr = @($rest)
+  for ($i = 0; $i -lt $restArr.Count; $i++) {
+    $line = $restArr[$i]
+    if ($line -match '^(\s*)refs:\s*$') {
+      $indent = Get-Indent $line
+      $hasChild = $false
+      for ($j = $i + 1; $j -lt $restArr.Count; $j++) {
+        if ($restArr[$j].Trim() -eq '') { continue }
+        if ((Get-Indent $restArr[$j]) -le $indent) { break }
+        $hasChild = $true
+        break
+      }
+      if (-not $hasChild) {
+        $fixed.Add($line.TrimEnd() + ' {}')
+        continue
+      }
+    }
+    $fixed.Add($line)
+  }
+  [IO.File]::WriteAllLines($credFile, $fixed, $utf8)
   Write-Host ('rewrote ' + $credFile)
 }
 Write-Host 'done'

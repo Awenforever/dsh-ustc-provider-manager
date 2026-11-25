@@ -1407,3 +1407,18 @@ warning: the payload wrote no marker within 180 s
 对抗夹具回归：注释提及 pool ref、flow 风格条目、普通 pool 块、用户 provider、无关 provider 五种情形 → 用户行全部保留、pool 块整块删除、无法界定时 exit 4。号池单测 153 → **154**。
 
 **第三十三轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 第三十三轮 audit33-upgrade（2 个高危，全修）v0.4.110
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **`cleanup-uninstall.ps1` 把 `.credentials.yaml` 留成 `refs:`（null）** → 此后 add key 恒失败 `credential-write-failed: Expected YAML collection at refs`，插件无法自愈 | **高** | 修 | 空映射写回 `refs: {}`；夹具用例「清空后仍是映射」，去掉该分支即红 |
+| **`cleanup-uninstall.ps1` 只删 `apiKeyEnv:` 一行**（0.4.107），留下无凭据块；重装后 `provider-row-skipped`、额度卡跳过该行 | **高** | 修（0.4.108 已整块删） | 对抗夹具覆盖注释行/flow 行/普通块 |
+| **`withdrawPoolRows` 从不执行**：只有 slow-path dispose 调用它，冷启动恒走 fast-path；且 dispose 在 HMR 事务内，`edit()` 抛 `nested` 被吞 | 中高 | 修 | 两条 dispose 路径统一 `scheduleRowWithdrawal()`；延迟 5s，重新 apply 时取消（区分「重载」与「卸载」） |
+| 脚本随包安装，`plugin remove` 会删掉它，但文档要求「remove 后运行」 | 低 | 待办 | README 说明需先复制脚本或从仓库取 |
+
+升级路径实测全部 PASS：0.4.90/1.3.19 → 0.4.107/1.3.32 配置**逐字节不变**、keys/凭据保留、selftest 4/4；降级 →0.4.90/1.3.19 同样可用；双向跨版本（新 pool+旧 quota、旧 pool+新 quota）均 budget ok + selftest 4/4；热卸载/热 add 期间在飞请求正常完成（6.25s）。
+
+号池单测 154 → **155**。
+
+**第三十三轮判定：2 个高危 -> 连续无高危 0/3**

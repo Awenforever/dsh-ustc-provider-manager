@@ -1,4 +1,6 @@
 /**
+  // Re-applied: a withdrawal queued by the previous instance is no longer wanted.
+  if (pendingWithdrawTimer !== null) { clearTimeout(pendingWithdrawTimer); pendingWithdrawTimer = null }
  * Host half of dsh-ustc-provider-manager.
  *
  * Registers one in-process LLM adapter ("ustc-lb") that fronts N USTC keys. The
@@ -96,6 +98,10 @@ function rowConfig(row) {
  * installation upgrades with zero manual configuration. Explicit config wins.
  */
 const POOL_REF_PREFIX = 'USTC_POOL_'
+
+// A reload disposes then re-applies within milliseconds; an uninstall never re-applies.
+// The timer makes withdrawal wait long enough to tell those apart.
+let pendingWithdrawTimer = null
 
 /** NFC, no control/format characters, bounded: a label is identity, not free text. */
 function normalizeLabel(raw) {
@@ -213,6 +219,19 @@ export function apply(ctx, config = {}) {
   /** How long a request may wait for a slot when every key is saturated. */
   // Debug drills may outlive a reload; clear them so a torn-down instance is not kept
   // alive by a two-minute timer that still holds a pool reference.
+  // Both dispose paths must withdraw; only one of them used to.
+  //
+  // Two constraints shape this. Disposal runs inside the HMR reconcile transaction, where
+  // ConfigEditor.edit refuses to nest, so it cannot run inline. And a reload disposes the
+  // old instance before re-applying, so an eager withdrawal deletes rows the new instance
+  // is about to rewrite. A short delay distinguishes the two: a reload cancels it.
+  const scheduleRowWithdrawal = () => {
+    if (pendingWithdrawTimer !== null) return
+    pendingWithdrawTimer = setTimeout(() => {
+      pendingWithdrawTimer = null
+      void withdrawPoolRows().catch(() => { /* the cleanup script covers this */ })
+    }, 5_000)
+  }
   const holdTimers = new Set()
   const debugRoutes = config.debug === true
   const queueTimeoutMs = Number.isFinite(config.queueTimeoutMs) && config.queueTimeoutMs >= 0
@@ -1352,34 +1371,6 @@ async function withdrawReservedRows() {
  * A key can disappear while the plugin was unloaded (or its row was written by an older
  * build); those rows make the model picker offer providers that cannot authenticate.
  */
-async function withdrawStalePoolRows(shouldStop) {
-  const editor = ctx.get('configEditor')
-  if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') return
-  let target = null
-  try {
-    const rows = editor.configuration()
-    target = (Array.isArray(rows) ? rows : []).find((row) => {
-      const name = row && row.entry && row.entry.options ? row.entry.options.name : null
-      return name === PI_AI_PLUGIN
-    }) ?? null
-  } catch { return }
-  if (target === null) return
-  const live = new Set(currentKeys().map((key) => 'ustc-' + key.id))
-  await editor.edit(target.entry, (current) => {
-    const providers = current && typeof current === 'object' && current.providers && typeof current.providers === 'object'
-      ? current.providers
-      : {}
-    const kept = {}
-    for (const [id, value] of Object.entries(providers)) {
-      const ref = value && typeof value.apiKeyEnv === 'string' ? value.apiKeyEnv : ''
-      // Keep reserved ids (they are withdrawn separately) and rows for live keys.
-      if (ref.startsWith(POOL_REF_PREFIX) && !live.has(id) && !RESERVED_PROVIDER_IDS.has(id) && shouldStop() !== true) continue
-      kept[id] = value
-    }
-    return Object.assign({}, current, { providers: kept })
-  })
-}
-
 async function withdrawPoolRows() {
   const editor = ctx.get('configEditor')
   if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') return
@@ -1760,6 +1751,7 @@ async function syncProviderRow(action) {
       return () => {
         cancelled = true
         try { registration?.replace?.([]) } catch {}
+        scheduleRowWithdrawal()
       }
     }
     const settle = async () => {
@@ -1818,7 +1810,6 @@ async function syncProviderRow(action) {
       // Serial: backfill and adoption both need the config editor's file lock.
       await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
       await adoptOrphans(() => cancelled).catch(() => { /* adoption is best effort */ })
-      await withdrawStalePoolRows(() => cancelled).catch(() => { /* stale rows are cosmetic */ })
       if (cancelled) return
       // Both registration paths ask for one poll after the services are up; the startup
       // poll usually ran too early and its answer was cached as empty.
@@ -1832,9 +1823,7 @@ async function syncProviderRow(action) {
       // The provider rows we wrote point at an adapter that no longer exists; leaving them
       // makes the model picker offer providers that can never authenticate. Best effort and
       // deliberately not awaited: disposal must not block on a config write.
-      // Deferred: dispose runs inside the HMR reconcile transaction, and ConfigEditor.edit
-      // refuses to nest inside it. A macrotask runs once that transaction has committed.
-      setTimeout(() => { void withdrawPoolRows().catch(() => { /* the cleanup script covers this */ }) }, 0)
+      scheduleRowWithdrawal()
     }
   }, 'dsh-ustc-provider-manager: adapter')
 

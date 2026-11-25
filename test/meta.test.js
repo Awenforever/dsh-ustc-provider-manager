@@ -82,3 +82,22 @@ test('the uninstall cleanup never removes a user provider', async () => {
   assert.equal(after.includes('deepseek-flash'), false, 'the whole pool block must go')
   assert.equal(status, 4, 'manual cleanup must be reported through the exit code')
 })
+
+test('an emptied credential mapping stays a mapping', async () => {
+  // Removing every ref left a bare `refs:`, which YAML reads as null: afterwards every
+  // credential write failed with "Expected YAML collection at refs".
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'cleanup3-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: dsh-llm-pi-ai\n  config:\n    providers:\n      ustc-k1:\n        apiKeyEnv: USTC_POOL_K1_API_KEY\n')
+  const creds = path.join(home, '.credentials.yaml')
+  writeFileSync(creds, 'refs:\n  USTC_POOL_K1_API_KEY: sk-k1\n')
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  const after = readFileSync(creds, 'utf8')
+  assert.ok(after.includes('refs: {}'), 'an emptied mapping must stay a mapping, got: ' + JSON.stringify(after))
+  assert.equal(after.includes('USTC_POOL_K1_API_KEY'), false)
+})
