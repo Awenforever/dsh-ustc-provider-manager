@@ -186,6 +186,11 @@ foreach ($cfg in $targets) {
     } else {
       $declaredForThisTarget = (Test-DeclaresProvider $cfg) -or $homeDeclared
     }
+    if (-not $declaredForThisTarget -and -not $Force) {
+      $failed += 1
+      $summary += ('fail  ' + $cfg + ' (does not declare the llm-pi-ai provider ' + $Provider + '; pass -Force to write it anyway)')
+      continue
+    }
     $lines[$providerIndex] = ($lines[$providerIndex] -replace $providerPattern, ('$1' + $Provider))
     if ($setModel -and $modelIndex -ge 0) {
       $lines[$modelIndex] = ($lines[$modelIndex] -replace $modelPattern, ('$1' + $Model))

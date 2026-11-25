@@ -2183,7 +2183,15 @@ async function syncProviderRow(action) {
   // callers are refused outright.
   const adminToken = typeof config.adminToken === 'string' && config.adminToken.length >= 16 ? config.adminToken : null
   const trustedHosts = new Set(Array.isArray(config.trustedHosts)
-    ? config.trustedHosts.map((value) => String(value).toLowerCase().replace(/^\[([^\]]+)\](:\d+)?$/, '[$1]').replace(/:\d+$/, ''))
+    ? config.trustedHosts.map((value) => {
+      const text = String(value).trim().toLowerCase()
+      // Bracketed form: keep the address, drop any port.
+      const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(text)
+      if (bracketed !== null) return bracketed[1]
+      // A bare IPv6 address has colons of its own: only strip a port from IPv4 / hostnames.
+      if ((text.match(/:/g) || []).length > 1) return text
+      return text.replace(/:\d+$/, '')
+    })
     : [])
 
   /** A host or address without brackets, lower-cased: "[fd7a::1]" and "fd7a::1" must match. */

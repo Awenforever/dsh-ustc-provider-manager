@@ -75,7 +75,7 @@ cap. Quota pressure is not encoded here — the quota card's progress bars own t
 
 ## Remote access
 
-Plugin routes are only reachable when the request host is loopback. If the app is opened
+Plugin routes are only reachable from the local machine: the request Host must be one of this machine's own addresses (loopback, LAN or tailnet) AND the socket peer must be local too. If the app is opened
 through a tailnet address or a reverse proxy, add the host there (port optional, the name is
 compared without it):
 
@@ -125,7 +125,7 @@ avoids that. After installing, confirm the settings section shows the new versio
 
 ```
 cd <plugin-dir>   # the installed package, e.g. $DSH_HOME/profiles/desktop/node_modules/dsh-ustc-provider-manager
-powershell -File scripts/rollback-default-model.ps1 -Provider ustc-<key> [-DryRun] [-Profile desktop]
+powershell -File scripts/rollback-default-model.ps1 -Provider ustc-<key> [-DryRun] -Profile desktop
 ```
 
 DSH composes patches last-wins, so the script edits the **highest-precedence** occurrence:
@@ -156,9 +156,9 @@ dsh plugin --profile desktop remove dsh-ustc-provider-manager
 
 ## 已知限制
 
-- **单把 Key 时熔断不会触发**：唯一的 Key 连续失败后会先被 strike 冷却 60 秒，后续请求在准入处就返回「冷却中」，走不到全局熔断计数。保护由单 Key 冷却承担，不是熔断。多把 Key 时熔断按设计工作。
+- **单把 Key 时熔断仍会触发，只是更慢**：唯一的 Key 连续失败后会被 strike 冷却 60 秒，冷却内的请求在准入处直接返回「冷却中」而不计入熔断；但每次真正发到上游的尝试都会计数，累计到阈值（默认 5 次）仍会熔断 60 秒。
 - **无 webServer 的环境（headless CLI）不会激活**：插件声明依赖 `webServer`，该服务不存在时会一直等待，进程挂起。桌面版不受影响。
-- 空闲的 Key 在卡片上保持主题色，不是固定的灰色。
+- 设置页表格里，空闲的 Key 使用主题次要色，不是固定的灰色。
 
 这些是**已知且接受**的边界，不是待修的 bug。超出它们的问题不在本插件的支持范围内：
 

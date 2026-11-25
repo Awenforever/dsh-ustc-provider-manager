@@ -1161,3 +1161,21 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 守卫验证：把 `note(...)` 注入 `rowConfig`（模块级）→ 红；把 `settings` 从 `buildTokenworksSnapshot` 参数里去回闭包 → 红。号池 149/149、额度卡 39/39。
 
 过程中我自己踩了三个坑并修正：按缩进判「模块级」误判（改用 brace depth）、去注释正则缺 `m` 标志、函数自身参数未计入「自有名字」。
+
+### 第二十七轮 audit27-docs（1 高危）v0.4.97 / 额度卡 1.3.25
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **发布文档教用户安装 `dsh-ustc-quota@1.1.20`**，而该版本缺的正是 AUDIT 已判高危的 1.3.7/1.3.8 两个修复（`withTimeout`、`source:"merged"`）；另称「31 个测试」实跑 39+、称支持 0.2.0-rc.2 而 engines 要 ≥0.2.1-rc.3 | **高（发布/文档）** | 修 | 三条安装示例改为 1.3.25；版本要求以 `engines.dsh` 为准；测试数改为「以实际运行为准」 |
+| 回滚脚本 `$declaredForThisTarget` 赋值后从未读取 → README 承诺的「provider 未声明则非零退出、-Force 覆盖」不成立（实测 `ustc-ghost` exit 0 且文件被改） | 中高 | 修 | 用该变量做检查；未声明且未 `-Force` 时计入失败 |
+| README 回滚示例把 `-Profile` 写成可选，实际必填（照示例执行 exit 2） | 中 | 修 | 示例去掉方括号 |
+| **README 称「单把 Key 时熔断不会触发」——实测会触发**（每次真尝试都计数，累计 5 次仍熔断 60s） | 中 | 修 | 改写为「仍会触发，只是更慢」 |
+| README 称 `trustedHosts` 用裸 IPv6 即可，实际被端口正则剥成 `fd7a:…:` 永不匹配 | 中低 | 修 | 归一化先解析方括号；裸 IPv6（多冒号）不再剥端口 |
+| README 称「路由只在 Host 为 loopback 时可访问」，实际本机任一网卡地址 + 本机 peer 均可 | 中低 | 修 | 改写为「只接受本机来源（Host 属本机地址且 peer 属本机）」 |
+| README 描述「侧边栏卡片 / 每 key 一 chip」，实际只注册 `settings.section` | 中 | 修 | 改为「设置页表格」 |
+| docs-policy 口径不符：`>= 0.90` vs 实现严格 `>0.9`；lookahead 写 `max(90s, 3×p95+重试)` 实为固定 90s；burnRate 写「10 分钟两点差分」实为 ~30s 轮询 + EMA 0.4 | 低 | 待办 | 统一口径 |
+| 缺配置参考（实际 17 个键，仅 3 个有文档） | 低 | 待办 | 增配置表 |
+
+审计同时确认：干净 profile 上 `dsh plugin add/remove/add` 全 exit 0、装后文件清单与 README 一致；`debug:true` 注册的 12 条路由与 README 列表完全相等；90% 墙（严格 >0.9）、全池撞墙仍服务、concurrency=1 下排队不报错、`adminToken` 对读也生效。
+
+**第二十七轮判定：1 个高危 -> 连续无高危 0/3**
