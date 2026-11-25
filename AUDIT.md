@@ -672,3 +672,17 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 单测 119 -> **120**；额度卡 4/4。审计实测：合并后 4 keys（池 key 未被吞）、端到端 ratio 0.167/0.086/0.20、封禁误清 true→false（已修）。
 
 **第十六轮累计 3 个高危 -> 连续无高危 0/3**
+
+### 第十六轮 r16-hostcontract（无高危，3 中高）v0.4.66 / 额度卡 1.3.9
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| `llm` 撞名：原生行 provider 固定 `ustc-llm`，与池内 id=llm 的 key 相撞 → 自身窗口被 TokenWorks 账号顶替（实测 1% → 103%） | 中高 | 修 | 保留 id 加 `llm`；合并时自身健康行赢平局 |
+| **保留 id 只挡新写不修存量**：0.4.59 及以前写下的 `ustc-lb` 行会永留，宿主 registerAdapter 撞名可能整组失败 | 中高 | 修 | apply 时主动撤回 `lb`/`llm` 的池内 provider 行 |
+| tokenworks 无超时 | 中高 | 已在 1.3.8 修 | `withTimeout(8s)` + 失败不缓存 |
+| 保留 id 的 add 仍回「额度不可用」假警告（quota 1.3.x 已直读 /keys） | 低 | 修 | reserved 时不返回该 warning |
+| VM 上 quota 包元数据仍 1.1.59，重装会降级 | 低 | 待办 | 需正式打包安装 |
+
+VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
+
+**第十六轮判定：3 个高危（adversarial 1 + tokenworks 2）-> 连续无高危 0/3**

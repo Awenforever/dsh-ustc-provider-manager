@@ -1320,6 +1320,19 @@ async function syncProviderRow(action) {
         if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
       } catch { /* adoption is best effort */ }
     })()
+    // An older version advertised a provider row for a key whose id collides with our own
+    // adapter id or with a TokenWorks row. Skipping new writes leaves those stale rows in
+    // place, and a collision makes the host reject the whole registration group.
+    void (async () => {
+      for (const reservedId of ['lb', 'llm']) {
+        const rows = pool.keys.filter((key) => key.id === reservedId && typeof key.credential === 'string')
+        for (const key of rows) {
+          const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential, remove: true })
+          if (result.ok && result.unchanged !== true) note({ kind: 'reserved-row-removed', id: key.id })
+        }
+      }
+    })()
+
     // Backfill: keys added before the pool started advertising them still have no quota
     // data. Reconcile once per apply so an upgrade fixes them without user action.
     if (keys.length > 0) {
@@ -2018,7 +2031,11 @@ async function syncProviderRow(action) {
         persisted: true,
         // A key whose provider row could not be written still works, but has no quota
         // data; saying so beats a silent "added" followed by "额度未知" forever.
-        ...(advertised.ok ? {} : { warning: 'quota-unavailable: ' + advertised.reason }),
+        // A reserved id is skipped deliberately and the key is still discovered by the quota
+      // plugin through /keys, so it must not report the quota warning.
+      ...(advertised.ok || advertised.reason === 'provider-id-reserved'
+        ? {}
+        : { warning: 'quota-unavailable: ' + advertised.reason }),
         keys: currentKeys(),
       })
     }
