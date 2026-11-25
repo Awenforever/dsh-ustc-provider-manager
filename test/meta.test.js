@@ -40,3 +40,41 @@ test('the release gate passes on a clean tree', async () => {
   }
   assert.equal(report.files.some((file) => file.startsWith('test/')), false, 'the package must not ship tests')
 })
+
+test('the uninstall cleanup removes whole provider blocks and spares user rows', async () => {
+  // Deleting only the apiKeyEnv line leaves a provider block with no credential: invalid
+  // YAML instead of a removed entry. The script removes whole blocks by indentation.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'cleanup-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml')
+  writeFileSync(patch, [
+    '- id: dsh-llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      ustc-mine:',
+    '        apiKeyEnv: USTC_API_KEY',
+    '      ustc-k1:',
+    '        displayName: k1',
+    '        apiKeyEnv: USTC_POOL_K1_API_KEY',
+    '        models:',
+    '          - deepseek-flash',
+    '      ustc-tail:',
+    '        apiKeyEnv: USTC_OTHER_API_KEY',
+  ].join('\n'))
+  const creds = path.join(home, '.credentials.yaml')
+  writeFileSync(creds, 'USTC_API_KEY: sk-user\nUSTC_POOL_K1_API_KEY: sk-k1\n')
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  const after = readFileSync(patch, 'utf8')
+  assert.equal(after.includes('USTC_POOL_K1_API_KEY'), false, 'the pool block must be gone')
+  assert.equal(after.includes('deepseek-flash'), false, 'the whole block must go, not just one line')
+  assert.ok(after.includes('ustc-mine'), 'a user-declared provider must survive')
+  assert.ok(after.includes('ustc-tail'), 'an unrelated provider must survive')
+  const afterCreds = readFileSync(creds, 'utf8')
+  assert.equal(afterCreds.includes('USTC_POOL_K1_API_KEY'), false, 'the pool credential must be gone')
+  assert.ok(afterCreds.includes('USTC_API_KEY: sk-user'), 'a user credential must survive')
+})

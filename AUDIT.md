@@ -1382,3 +1382,14 @@ warning: the payload wrote no marker within 180 s
 - README 新增「卸载后仍会保留的东西」章节。
 
 **未写自动守卫**：为 `withdrawPoolRows` 写了 3 版测试，桩上下文里 effect 的清理函数（异步 effect 返回 Promise）拿不到，`disposeAll()` 根本走不到该路径，两方向都不判别，按规矩删除。该项标注「修复已做、待真机审计复核」。
+
+### 第三十三轮：清理脚本自身的 bug（0.4.108）
+
+`cleanup-uninstall.ps1` 第一版**只删除 `apiKeyEnv: USTC_POOL_*` 那一行**，把提供者块的其他行（`- id:`、`displayName`、`models`）留下，得到的是「缺凭据的残缺块」而不是「删掉的行」。
+
+已改为按缩进整块删除，并用夹具验证：
+- 用户手写的 `ustc-mine` / `ustc-tail` 保留；
+- pool 写的 `ustc-k1`（含 `models:` 子列表）整块消失；
+- 凭据文件只删 `USTC_POOL_*`，保留用户凭据。
+
+新增夹具用例，把「只删一行」的旧实现放回去即红。号池单测 153 → **154**。

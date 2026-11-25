@@ -21,12 +21,35 @@ if ($Profile -eq "") {
 $patch = Join-Path $dshHome ('profiles/' + $Profile + '/cordis.patch.yml')
 if (-not (Test-Path -LiteralPath $patch)) { Write-Host ('not found: ' + $patch) -ForegroundColor Red; exit 3 }
 $lines = [IO.File]::ReadAllLines($patch)
-$kept = New-Object System.Collections.Generic.List[string]
-$removed = 0
-foreach ($line in $lines) {
-  if ($line -match 'apiKeyEnv:\s*USTC_POOL_') { $removed += 1; continue }
-  $kept.Add($line)
+function Get-Indent([string]$text) {
+  if ($text -match '^(\s*)') { return $Matches[1].Length }
+  return 0
 }
+$drop = New-Object 'bool[]' $lines.Count
+$removed = 0
+for ($i = 0; $i -lt $lines.Count; $i++) {
+  if ($lines[$i] -notmatch 'apiKeyEnv:\s*USTC_POOL_') { continue }
+  # Walk up to the line that opens this provider entry: the first ancestor with a smaller
+  # indent (a key) or a "- " item at the same indent.
+  $target = $i
+  $credIndent = Get-Indent $lines[$i]
+  for ($j = $i - 1; $j -ge 0; $j--) {
+    if ($lines[$j].Trim() -eq '') { $target = $j; continue }
+    $indent = Get-Indent $lines[$j]
+    if ($indent -lt $credIndent) { $target = $j; $credIndent = $indent; break }
+  }
+  # Walk down until the block ends (a non-blank line at or below the opening indent).
+  $end = $i
+  $openIndent = $credIndent
+  for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+    if ($lines[$j].Trim() -eq '') { continue }
+    if ((Get-Indent $lines[$j]) -le $openIndent) { break }
+    $end = $j
+  }
+  for ($j = $target; $j -le $end; $j++) { if (-not $drop[$j]) { $drop[$j] = $true; $removed += 1 } }
+}
+$kept = New-Object System.Collections.Generic.List[string]
+for ($i = 0; $i -lt $lines.Count; $i++) { if (-not $drop[$i]) { $kept.Add($lines[$i]) } }
 Write-Host ('provider-row lines to remove: ' + $removed)
 $credFile = Join-Path $dshHome '.credentials.yaml'
 $credLines = @()
