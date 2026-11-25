@@ -898,3 +898,21 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 单测 134 -> **136**。审计 9 格时序矩阵：managed 的 6 格（editor 准时/晚到 2s）全部先撤行后注册；credentials 三态不阻塞撤回/注册。
 
 **第二十轮判定：1 个高危（时序：零配置空池）-> 连续无高危 0/3**
+
+### 第二十轮（1 高危）v0.4.79 / 额度卡 1.3.17
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **零配置池在 editor 晚到时变空池**：apply 同步只发现一次，editor 晚到 → `keys=[]` → 仍注册 → 全部请求 NO_KEY，界面却写「还没有 Key」 | **高** | 修 | settle 后、撤回前重新发现 `resolveKeys(editor)`；用例「晚到 editor + 未 managed + key 仅在 provider 行 → pool.keys 非空」 |
+| adoption 的 pendingRefs 清理与撤回抢同一把锁 → 撤回超时 → 不注册 | 中高 | 修 | 收养改为 `adoptOrphans()`，只在收回与注册后运行 |
+| 请求落在 credentials 启动窗口 → 误判「凭据不存在」→ 冷却 60s | 中 | 修 | 新增 `STORE_NOT_READY`（可重试、不冷却） |
+| editor 缺失时盲注册 → 撞 DUPLICATE_ADAPTER，两插件皆残 | 中高 | 修 | 无 editor 不注册，记 `config-editor-missing{skipped:register}` |
+| **删 key 时 provider 行撤回失败仍删 secret** → 幽灵 provider 行 + DELETE 回 ok:true | 中 | 修 | 先撤行、成功才删 secret；失败回 `provider-row-remove-failed` |
+| **新 key 额度被另一把 key 顶替**（只按 `ustc-<id>` 匹配、不校验凭据） | 中 | 修 | 快照带 `keyRef`，号池按 credential 匹配，不匹配记 `budget-credential-mismatch` |
+| 收养把「无法核验」当「不存在」→ 凭据永久不可见 | 中 | 修 | 三分支：显式 false 才清；问不到则保留 tag 并记 `orphans-skipped` |
+| 单 key 池断网 3 次失败即冷却 60s，恢复后仍报 busy | 低 | 待办 | 单 key 对 TRANSPORT/TIMEOUT 不计 strike |
+| 停用 key 不撤 provider 行，模型下拉可直连绕过号池 | 低 | 待办 | 停用撤行/启用补回 |
+
+单测 132 -> **136**；额度卡 34/34。VM 实测：version 0.4.79、selftest 6/6、quota 3/3 ok、budget ok、三 key fresh。
+
+**第二十轮判定：1 个高危 -> 连续无高危 0/3**（20 轮里 17 轮有高危）
