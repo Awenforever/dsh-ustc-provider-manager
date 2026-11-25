@@ -1064,3 +1064,8 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 单测 143 -> **145**；额度卡 35/35。
 
 **第二十四轮判定：4 个高危 -> 连续无高危 0/3**
+
+### 第二十五轮（进行中）v0.4.91
+
+- 部署 0.4.91 / 额度卡 1.3.20 到 VM：`selftest 6/6`、`budget ok keys=3`、三 key fresh、quota 1.3.20。
+- 尝试为「MISSING_CREDENTIAL 不进熔断」补守卫，两版夹具**都无法判别**（旧代码下同样绿，因为 key 先被 rest、后续请求走 RATE_LIMIT 分支）。按既定规矩**删掉不判别的测试**，不留假守卫；该项行为由 `audit24b-guards` 的探针独立验证（bug 版 failures 0→2、pass→blocked）。

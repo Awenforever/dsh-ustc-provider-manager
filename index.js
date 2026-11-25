@@ -886,6 +886,8 @@ export function apply(ctx, config = {}) {
     // requests during the credential store's startup window trip the breaker.
     // MISSING_CREDENTIAL already rests the key for 60s; counting it again opens the global
     // breaker, and fixing the secret then leaves the pool tripped.
+    // MISSING_CREDENTIAL already rests the key; counting it again opens the breaker and
+    // fixing the secret then leaves the pool tripped.
     const globalFault = lastError !== null && lastError.code !== 'STORE_NOT_READY' && lastError.code !== 'MISSING_CREDENTIAL'
     if (globalFault) recordFailure(lastError.code)
     else if (lastError === null) recordFailure(null)
