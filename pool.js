@@ -564,8 +564,10 @@ export class KeyPool {
     if (this.lastMigration != null && this.lastMigration.scope === scope && this.lastMigration.to === null
       && this.lastMigration.at === now) {
       this.lastMigration.to = chosen.id
-      this.lastMigration.ttwMs = Number.isFinite(chosen.ttwMs) ? chosen.ttwMs : this.lastMigration.ttwMs
-      this.lastMigration.ratio = Number.isFinite(chosen.ratio) ? chosen.ratio : this.lastMigration.ratio
+      // ratio/ttwMs describe the key we LEFT (why we moved). The destination gets its own
+      // fields, or the record reads as if we migrated away from a nearly empty key.
+      this.lastMigration.toTtwMs = Number.isFinite(chosen.ttwMs) ? chosen.ttwMs : null
+      this.lastMigration.toRatio = Number.isFinite(chosen.ratio) ? chosen.ratio : null
     }
     this.record(chosen, now)
     // A borrowed key only becomes the conversation's key after it actually succeeds

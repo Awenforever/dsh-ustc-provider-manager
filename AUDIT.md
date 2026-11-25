@@ -1119,3 +1119,15 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 发现方式：部署 0.4.94 + 1.3.21 后 `/state` 报 `budgetPoll={ok:false,reason:"quota-500"}`、三 key 全 unknown；`/snapshot` 为空。修复后：`quota=1.3.22 keys=3 source=config`、`selftest 6/6`、`budget ok keys=3`、三 key fresh。
 
 单测 146/146；额度卡 36/36。
+
+### 第二十六轮 audit26-roundtrip（无高危）v0.4.95 / 额度卡 1.3.23
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 停用 key 后额度卡仍约 10s 查它（profile 中同 ref 的 provider 行仍进快照） | 中低 | 修 | 额度发现按号池 `/keys` 的 `credential + enabled:false` 过滤同 ref 的 profile 行 |
+| 迁移记录 `ratio/ttwMs` 被目标 key 覆盖，看不出是哪个墙触发 | 低 | 修 | 保留来源值，目标改用 `toRatio/toTtwMs` |
+| 增删/停用触发 re-apply 时 `/state.log` 与 `budgetPoll` 归零 | 低 | 待办 | 移到模块级或从旧实例继承 |
+
+**真机验证**：粘性 3/3、同 scope 4/4、6 并发 2/2/2；熔断 `/trip`×5 → blocked(ra 59987) → 61.2s armed → 探针 1117ms → pass，总 64.4s；add→delete 清理干净（provider 行、凭据、orphans、额度行全消失）；30 分钟 16 样本内存 221→222MB、句柄 287–300、sticky 15→27（上限 512）、log ≤40 稳定。
+
+单测 146/146；额度卡 36/36。
