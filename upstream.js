@@ -102,12 +102,20 @@ export function buildBody(options) {
 }
 
 /** Seconds or an HTTP date; null when the header is absent or unparsable. */
+const RETRY_AFTER_CEILING_MS = 6 * 3600_000
+
 function parseRetryAfter(value) {
   if (typeof value !== 'string' || value.trim() === '') return null
   const seconds = Number(value)
-  if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.min(Math.round(seconds * 1000), RETRY_AFTER_CEILING_MS)
   const date = Date.parse(value)
-  if (Number.isFinite(date)) { const delta = date - Date.now(); return delta > 0 ? delta : null }
+  if (Number.isFinite(date)) {
+    // A date is an absolute instant: a backwards clock turns a 4s wait into hours, and a
+    // delay beyond the host's cap makes it drop the retry entirely. Bound both ends.
+    const delta = date - Date.now()
+    if (!(delta > 0)) return null
+    return Math.min(delta, RETRY_AFTER_CEILING_MS)
+  }
   return null
 }
 

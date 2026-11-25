@@ -287,7 +287,10 @@ export function apply(ctx, config = {}) {
   function enterFuse() {
     if (fuse.trippedAt === 0) return { kind: 'pass' }
     const now = Date.now()
-    if (fuse.probeAt !== 0 && now - fuse.probeAt > fuse.probeLeaseMs) {
+    // A backwards clock makes the age negative; that must reclaim the lease, not hold it
+    // forever (a stuck probe would keep the whole pool on LB_TRIPPED until the clock caught up).
+    const probeAge = fuse.probeAt !== 0 ? now - fuse.probeAt : 0
+    if (fuse.probeAt !== 0 && (!(probeAge >= 0) || probeAge > fuse.probeLeaseMs)) {
       // The lease expired: bump the generation so a late settlement cannot claim the
       // probe that replaces it.
       fuse.probeAt = 0
@@ -534,8 +537,11 @@ export function apply(ctx, config = {}) {
       }))
     // Waiting is only worthwhile if a slot can actually appear before the deadline.
     if (soonestRecovery > queueTimeoutMs) return null
-    const started = Date.now()
-    const budget = deadline === null ? started + queueTimeoutMs : Math.min(deadline, started + queueTimeoutMs)
+    // Elapsed time must come from a monotonic source: a wall-clock deadline stretched by a
+    // rollback hangs the request for the size of the jump.
+    const mono = () => (typeof performance !== 'undefined' && performance && typeof performance.now === 'function' ? performance.now() : Date.now())
+    const started = mono()
+    const budget = started + queueTimeoutMs
     let waited = 0
     const ticket = ++ticketSeq
     waitTickets.push(ticket)
@@ -544,6 +550,7 @@ export function apply(ctx, config = {}) {
     try {
       for (;;) {
         const tick = Date.now()
+        const elapsed = mono() - started
         if (signal && signal.aborted) throw new UpstreamError('aborted while queued', { code: 'ABORTED' })
         const atHead = waitTickets[0] === ticket
         const key = atHead ? pool.admit(tick, scope, exclude) : null
@@ -556,10 +563,10 @@ export function apply(ctx, config = {}) {
           // covers the only idle key). Let the next waiter try instead of blocking it.
           waitTickets.push(waitTickets.shift())
         }
-        if (tick >= budget) return null
-        const slice = Math.min(waitTickets.length > 1 ? 50 : 200, deadline - tick)
+        if (elapsed >= queueTimeoutMs) return null
+        const slice = Math.min(waitTickets.length > 1 ? 50 : 200, Math.max(1, queueTimeoutMs - elapsed))
         await new Promise((resolve) => setTimeout(resolve, slice))
-        waited = Date.now() - started
+        waited = Math.round(mono() - started)
       }
     } finally {
       const position = waitTickets.indexOf(ticket)
@@ -816,8 +823,13 @@ export function apply(ctx, config = {}) {
             ? keyBudget.binding.id
             : (keyBudget && typeof keyBudget.binding === 'string' ? keyBudget.binding : null)
           const bindingWindow = bindingId !== null && keyBudget ? keyBudget.budgets[bindingId] : null
-          const resetWait = bindingWindow && typeof bindingWindow.resetAt === 'string'
+          // Clamp: a wall clock that jumped backwards would otherwise turn a 30-minute
+          // rest into hours, and the capped re-throw below would keep the key off all day.
+          const rawResetWait = bindingWindow && typeof bindingWindow.resetAt === 'string'
             ? Date.parse(bindingWindow.resetAt) - Date.now()
+            : Number.NaN
+          const resetWait = Number.isFinite(rawResetWait)
+            ? Math.min(Math.max(rawResetWait, 0), 6 * 3600_000)
             : Number.NaN
           const restMs = code === 'AUTH'
             ? 10 * 60 * 1000
@@ -882,7 +894,13 @@ export function apply(ctx, config = {}) {
     throw new UpstreamError('all attempts failed: ' + safeMessage, {
       code: lastError && lastError.code ? lastError.code : 'TRANSPORT',
       status: lastError && Number.isFinite(lastError.status) ? lastError.status : 0,
-      failure: failure === null ? undefined : Object.assign({}, failure, { message: scrub(String(failure.message || '')) }),
+      // A delay above the host's cap makes it drop the retry entirely.
+      failure: failure === null ? undefined : Object.assign({}, failure, {
+        message: scrub(String(failure.message || '')),
+        ...(Number.isFinite(failure.providerRetryAfterMs)
+          ? { providerRetryAfterMs: Math.max(1, Math.min(failure.providerRetryAfterMs, retryReportCapMs())) }
+          : {}),
+      }),
     })
     } finally {
       try {
@@ -1643,8 +1661,8 @@ async function syncProviderRow(action) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
       // Advertise keys that predate the provider rows, now that registration is done.
-    // The first poll usually ran before the services were ready; ask again now that they are.
-    void refreshBudgets().catch(() => { /* the timer will retry */ })
+    // A poll started before the services were ready can also hang in-flight, in which case
+    // this one is skipped. Ask again once the settle path finishes too.
     void (async () => {
       // Serial: both need the config editor's file lock, and a 4-8s edit makes a same-tick
       // start fail silently on one side.
@@ -1715,6 +1733,10 @@ async function syncProviderRow(action) {
       // Serial: backfill and adoption both need the config editor's file lock.
       await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
       await adoptOrphans(() => cancelled).catch(() => { /* adoption is best effort */ })
+      if (cancelled) return
+      // Both registration paths ask for one poll after the services are up; the startup
+      // poll usually ran too early and its answer was cached as empty.
+      void refreshBudgets().catch(() => { /* the timer will retry */ })
     })()
     }
     void settle().catch(() => { /* logged above */ })

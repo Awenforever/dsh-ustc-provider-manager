@@ -1043,3 +1043,24 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 **发布安装路径在干净 profile 验证通过**：`dsh plugin --profile relcheck add <tgz>` ×2 → `dsh-ustc-provider-manager = 0.4.90`、`dsh-ustc-quota = 1.3.19`，两次 exit=0。
 
 **desktop profile 恢复后**：`selftest 6/6`、`version=0.4.90`、`budget ok keys=3`、三 key fresh、`quota=1.3.19 keys=3`。
+
+### 第二十四轮 audit24b-clock（2 高危，全修）v0.4.91 / 额度卡 1.3.20
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **`cooldownUntil` 缺「未来戳」守卫**：回拨 1/60/600s 把 60s 休息变成 61000/120000/660000ms，全 key 冷却时每个请求 0ms 即 RATE_LIMIT | **高** | 修 | 记录 `cooldownSetAt`；`now < setAt` 视为已到期；≥6h 伪影只跳过 cooling、不跳过 busy/rpm。两条用例（回拨、饱和）未修即红 |
+| **额度卡缓存 TTL 与重置宽限用回拨后的 now**：窗已重置仍返回旧行 `active/ratio=1/blocked=true` → `platformBlocked` → 整段时间硬封全池 | **高** | 修 | 整个 snapshot 用单调钳制的 `now = max(Date.now(), lastObservedNow)`；缓存命中要求 `age >= 0` |
+| HTTP-date 形式 Retry-After 被回拨放大到 604154ms > 宿主上限 → 宿主放弃唯一重试 | 中高 | 修 | `parseRetryAfter` 两端都夹到 6h；index.js 抛错处统一夹到 `retryReportCapMs()` |
+| 探针租约 `now-probeAt>lease` 回拨后永不回收，整池按在 LB_TRIPPED | 中 | 修 | `!(age>=0) \|\| age>lease` 即回收 |
+| `queueDeadline` 是绝对时刻，排队中回拨会悬挂 Δ+queueTimeout | 中 | 修 | 改用 `performance.now()` 单调计时 |
+| **第 23 轮「回拨时 rate 沿用上次」未落地**：`measuredDt` 是死代码，rate 仍 `Math.max(1,dt)` → 伪造 burnRate、ttw 44ms、`near-wall` 全 key 降级 | 中 | 修 | rate 用 `measuredDt`（回拨时为 null → 沿用 previous.rate）；顺带修掉 `validCount` 双加 |
+| `budgetFreshness` 把负 age 当 fresh | 中低 | 修 | `!(age>=0) → stale` |
+| settle 慢路径不主动 `refreshBudgets`（又一次漏调用点） | 中 | 修 | 两条注册路径末尾共用一次 |
+| 「首步 1s」到不了冷启动首投被 in-flight 跳过的情况 | 中低 | 待办 | 需保存首投 promise 并按 `ok!==true` 计失败 |
+| 8 项修复仍无测试守卫（探针 retryAfter、MISSING_CREDENTIAL 熔断、探针中性、首步退避、settle 刷新、空 discovery、force in-flight、selftest scope） | 中（测试） | 待办 | 按守卫审计清单逐条补 |
+
+时间比较穷举：**9 处不安全**（2 高、3 中、4 中低）。审计实测基准：冷却 60000、ttw 2.64e6ms、reset=resetting；回拨后全部失真。
+
+单测 143 -> **145**；额度卡 35/35。
+
+**第二十四轮判定：4 个高危 -> 连续无高危 0/3**

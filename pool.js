@@ -43,9 +43,16 @@ export function hardBlock(key, limits, now) {
   if (!key.enabled) return 'disabled'
   // The provider itself said this key is blocked; its window ratios may still look fine.
   if (key.platformBlocked === true) return 'blocked'
-  // A cooldown far beyond any sane rest is a clock artifact, not a real wait.
-  if (key.cooldownUntil !== null && key.cooldownUntil - now > 6 * 3600_000) return null
-  if (key.cooldownUntil !== null && now < key.cooldownUntil) return 'cooling'
+  // A cooldown is an absolute instant, so a backwards clock can stretch it arbitrarily.
+  // Compare against the moment it was set: if "now" is before that, the clock moved and
+  // the rest is over. A rest longer than any sane window is also a clock artifact — but
+  // it must only stop the cooling check, not the busy/rpm checks below.
+  if (key.cooldownUntil !== null) {
+    const setAt = Number.isFinite(key.cooldownSetAt) ? key.cooldownSetAt : null
+    const rolledBack = setAt !== null && now < setAt
+    const absurd = key.cooldownUntil - now > 6 * 3600_000
+    if (!rolledBack && !absurd && now < key.cooldownUntil) return 'cooling'
+  }
   if (key.inflight >= (key.concurrency ?? limits.concurrency)) return 'busy'
   // A clock rollback leaves timestamps in the future; they must not keep the key
   // rate-limited until the clock catches up. The rule lives in recentHits().
@@ -123,7 +130,10 @@ function budgetStillApplies(budget, limits, now) {
 /** How much the pool trusts this key's quota picture. */
 export function budgetFreshness(key, limits, now) {
   if (!Number.isFinite(key.budgetAt)) return 'unknown'
-  return now - key.budgetAt > limits.budgetFreshMs ? 'stale' : 'fresh'
+  const age = now - key.budgetAt
+  // A negative age means the clock moved backwards; the sample cannot be called fresh.
+  if (!(age >= 0) || age > limits.budgetFreshMs) return 'stale'
+  return 'fresh'
 }
 
 /** Unchanged public predicate: a key that is "fine to use", ignoring the fallback tier. */
@@ -190,6 +200,8 @@ function makeKey(definition) {
     burnRate: null,
     lookaheadMs: null,
     cooldownUntil: null,
+    // When the current rest started. A backwards clock is detected against this.
+    cooldownSetAt: null,
     strikes: 0,
     platformBlocked: false,
     inflight: 0,
@@ -346,7 +358,6 @@ export class KeyPool {
         // A backwards clock cannot measure a rate: keep the previous one and update only
         // the value, or the projection would claim the quota burns in milliseconds.
         const measuredDt = clockRolledBack ? null : dt
-        validCount += 1
         lastSampleFrozen = frozen
         const budgetEntry = {
           used: sample.used,
@@ -361,9 +372,12 @@ export class KeyPool {
         }
         key.budgets[windowId] = budgetEntry
         validCount += 1
-        const rate = reset || frozen || previous === undefined || !Number.isFinite(previous.used)
+        // A backwards clock cannot measure a rate: fall back to the previous one instead of
+        // dividing by a clamped dt (which produced a burn rate that emptied the wall in
+        // milliseconds). measuredDt is null exactly when the clock moved back.
+        const rate = reset || frozen || measuredDt === null || previous === undefined || !Number.isFinite(previous.used)
           ? null
-          : Math.max(0, (sample.used - previous.used) / Math.max(1, dt))
+          : Math.max(0, (sample.used - previous.used) / Math.max(1, measuredDt))
         const smoothed = reset
           ? null
           : frozen
@@ -626,7 +640,10 @@ export class KeyPool {
       const steps = Math.min(Math.floor(key.strikes / threshold) - 1, 4)
       const rest = Math.min(this.limits.strikeCooldownMs * (steps + 1), 5 * 60_000)
       const until = now + rest
-      if (!Number.isFinite(key.cooldownUntil) || until > key.cooldownUntil) key.cooldownUntil = until
+      if (!Number.isFinite(key.cooldownUntil) || until > key.cooldownUntil) {
+        key.cooldownUntil = until
+        key.cooldownSetAt = now
+      }
     }
     return key.strikes
   }
@@ -643,7 +660,10 @@ export class KeyPool {
     if (key === undefined) return
     const until = now + cooldownMs
     // A 429 must not shorten a longer rest that a strike already earned.
-    key.cooldownUntil = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > until ? key.cooldownUntil : until
+    if (!(Number.isFinite(key.cooldownUntil) && key.cooldownUntil > until)) {
+      key.cooldownUntil = until
+      key.cooldownSetAt = now
+    }
     // Merge: the reason recorded by the failing attempt must survive the cooldown.
     key.lastError = Object.assign({}, key.lastError ?? {}, { at: now, status, cooldownMs })
     for (const [scope, bound] of this.sticky) if (bound === keyId) this.sticky.delete(scope)

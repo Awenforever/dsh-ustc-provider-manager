@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { KeyPool, eligibility, budgetFreshness, DEFAULT_LIMITS } from '../pool.js'
+
+import { KeyPool, eligibility, budgetFreshness, hardBlock, DEFAULT_LIMITS } from '../pool.js'
 
 const keys = (overrides = {}) => [
   { id: 'wmw', label: 'wmw', ...overrides },
@@ -538,4 +539,24 @@ test('a replayed sample does not make the key look fresh', () => {
   pool.updateBudgets({ r: { '24h': { used: 10, limit: 100, frozen: true } } }, later)
   assert.equal(freshness(later), 'stale',
     'a replayed sample must not report fresh')
+})
+
+test('a backwards clock does not stretch a cooldown', () => {
+  const pool = new KeyPool([{ id: 'c' }], {})
+  const t0 = 2_000_000
+  pool.onRateLimited('c', t0, 60_000)
+  assert.equal(hardBlock(pool.keys[0], pool.limits, t0 + 1_000), 'cooling')
+  // The clock jumps back an hour while the key is resting.
+  assert.equal(hardBlock(pool.keys[0], pool.limits, t0 - 3_600_000), null,
+    'a rest must not stretch because the clock moved backwards')
+})
+
+test('a cooldown cannot hide a saturated key when the clock jumps', () => {
+  const pool = new KeyPool([{ id: 'd', concurrency: 1 }], {})
+  const t0 = 3_000_000
+  // A rest far beyond any sane window is a clock artifact, but busy still applies.
+  pool.onRateLimited('d', t0, 7 * 3600_000)
+  pool.keys[0].inflight = 1
+  assert.equal(hardBlock(pool.keys[0], pool.limits, t0 + 1_000), 'busy',
+    'an absurd cooldown must not skip the saturation check')
 })
