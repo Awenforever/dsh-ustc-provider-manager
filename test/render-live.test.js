@@ -190,3 +190,15 @@ test('the header shows the version the host reports', async () => {
     app.dispose()
   }
 })
+
+test("the header counts only real keys", async () => {
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.4.70' }
+  const app = mount({ state, keys: [{ id: 'a', label: 'a', state: { available: true, inflight: 0, concurrency: 8 } }, null] })
+  try {
+    await settle(app.runtime)
+    const shown = text(app.render()).join(' ')
+    assert.match(shown, /1 把 Key/, 'a null entry must not be counted: ' + shown.slice(0, 160))
+  } finally {
+    app.dispose()
+  }
+})

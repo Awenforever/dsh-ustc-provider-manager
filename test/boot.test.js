@@ -13,6 +13,9 @@ function stubContext(configRows) {
   const services = {
     webServer: {
       port: 12345,
+      // A LAN/tailnet bind is the documented remote-access mode: getOrigin returns the bind
+      // address, which the other plugin's guard refuses. Internal calls must not rely on it.
+      getOrigin() { return 'http://192.168.231.1:12345' },
       register(route) {
         routes.set(route.path, route)
         return () => routes.delete(route.path)
@@ -36,14 +39,23 @@ function stubContext(configRows) {
     },
     llm: {
       registerAdapter(providers, adapter) {
+        // The host registers a group all-or-nothing: a provider id already taken makes the
+        // whole call throw, which is why a stale row must be withdrawn first.
+        const taken = providers.filter((provider) => adapters.has(provider))
+        if (taken.length > 0) throw new Error('DUPLICATE_ADAPTER: ' + taken.join(','))
         for (const provider of providers) adapters.set(provider, adapter)
-        return { replace() {} }
+        return { replace() { for (const provider of providers) adapters.delete(provider) } }
       },
     },
   }
   return {
     routes,
     adapters,
+    effectMark() { return effects.length },
+    // A real reload disposes the previous apply() before installing the next one.
+    disposeFrom(mark) {
+      for (const dispose of effects.splice(mark)) { try { if (typeof dispose === 'function') dispose() } catch {} }
+    },
     credentials,
     // cordis puts injected services on the context itself; the plugin uses ctx.llm,
     // ctx.webServer and ctx.get('credentials').
@@ -1168,6 +1180,7 @@ test('a second apply does not rewrite the provider row', async (t) => {
   let edits = 0
   const realEdit = ctx.configEditor.edit
   ctx.configEditor.edit = async (...args) => { edits += 1; return realEdit(...args) }
+  const mark = ctx.effectMark()
   apply(ctx, { keys: [], managed: true })
   // Add through the route so the credential is a pool ref: only those get backfilled.
   const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
@@ -1179,6 +1192,8 @@ test('a second apply does not rewrite the provider row', async (t) => {
   }, { writeHead() {}, end() {}, on() {} })
   await new Promise((resolve) => setTimeout(resolve, 60))
   const before = edits
+  // A reload disposes the previous instance first; the host then re-registers cleanly.
+  ctx.disposeFrom(mark)
   apply(ctx, { keys: [{ id: 'keep', label: 'keep', credential: 'USTC_POOL_KEEP_API_KEY' }], managed: true })
   await new Promise((resolve) => setTimeout(resolve, 60))
   assert.ok(before > 0, 'the first apply should have written something')
@@ -1295,6 +1310,7 @@ test('a reloaded plugin still serialises adds', async (t) => {
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
   ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  const mark = ctx.effectMark()
   apply(ctx, { keys: [], managed: true })
   const firstRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
   // Hold the first commit open so the second add really interleaves instead of lining up.
@@ -1318,6 +1334,7 @@ test('a reloaded plugin still serialises adds', async (t) => {
   // Start the first add, then reload the plugin while it is still in flight. A per-apply
   // lock would give the second add a fresh chain and let it interleave.
   const slow = post(firstRoute, 'sk-reload-first')
+  ctx.disposeFrom(mark)
   apply(ctx, { keys: [], managed: true })
   const secondRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
   const fast = post(secondRoute, 'sk-reload-second')

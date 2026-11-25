@@ -1443,17 +1443,27 @@ async function syncProviderRow(action) {
     const stale = reservedRowsPresent()
     if (stale.length > 0) {
       let registration = null
+      // Disposal can land inside the withdrawal window (a config edit triggers both). The
+      // late registration must then be undone, or the next apply() hits DUPLICATE_ADAPTER
+      // and the plugin stays dead until a restart.
+      let cancelled = false
       void (async () => {
         const result = await withdrawReservedRows()
         if (!result.ok) note({ kind: 'reserved-row-remove-failed', pending: result.pending })
+        if (cancelled) return
         try {
           registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+          if (cancelled) {
+            try { registration?.replace?.([]) } catch { /* ignore */ }
+            return
+          }
           note({ kind: 'registered', provider: PROVIDER, keys: keys.length, afterWithdraw: true })
         } catch (error) {
           note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
         }
       })().catch(() => { /* logged above */ })
       return () => {
+        cancelled = true
         try { registration?.replace?.([]) } catch {}
       }
     }

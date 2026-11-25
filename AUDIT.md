@@ -763,3 +763,18 @@ VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 - 边界内：任何「高危」→ 该轮不干净，连续计数归零。
 - 边界外：记为「已知限制」，写进 README 与发布说明；不算高危，但每轮 AUDIT 里必须列出当轮新增的条目。
 - 边界本身要改，必须在 AUDIT 里写清原因与用户确认，不允许审计方自行缩边。
+
+### 第十八轮 r18-regress（无高危，1 中）v0.4.71 / 额度卡 1.3.12
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **dispose 落在异步撤回窗口内 → adapter 在 dispose 之后注册 → 下次 apply 撞 `DUPLICATE_ADAPTER`，重启前全挂** | 中（边界内） | 修 | 加 `cancelled` 标志；注册完成后若已取消立即 `replace([])` |
+| 注册桩不抛 `DUPLICATE_ADAPTER`，0.4.68 核心回归守不住 | 中（测试） | 修 | 桩按声明行抛错；构造「先注册后撤回」实测变红 1 |
+| webServer 桩无 `getOrigin`，LAN/tailnet 形态不可建模 | 中（测试） | 修 | 桩补 `getOrigin()=LAN IP`；构造「getOrigin 优先」实测变红 1 |
+| 表头计数无断言 | 低（测试） | 修 | live 测试断言「1 把 Key」 |
+| quota 侧 `return origin` 之后不可达的旧 LAN 拼接（死代码） | 低 | 修 | 删除 |
+| 其余 13 条修复「回 bug 仍全绿」（soonestRecoveryMs、quota 超时/合并/try/warnings、adopt/describe、set 失败清 pending、failText） | 低（测试） | 待办 | 逐条补最小断言 |
+
+单测 125 -> **126**；额度卡 48/48。审计对 22 条修复逐条构造回 bug，实测：11 条变红、11 条仍绿（实现都在，缺守卫）。
+
+**本轮守卫加固**：`DUPLICATE_ADAPTER` 桩、LAN `getOrigin` 桩、表头计数断言；两处构造回 bug 均验证变红。
