@@ -1179,3 +1179,20 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 审计同时确认：干净 profile 上 `dsh plugin add/remove/add` 全 exit 0、装后文件清单与 README 一致；`debug:true` 注册的 12 条路由与 README 列表完全相等；90% 墙（严格 >0.9）、全池撞墙仍服务、concurrency=1 下排队不报错、`adminToken` 对读也生效。
 
 **第二十七轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第二十七轮 audit27-behavior（无高危，4 个回归）v0.4.98 / 额度卡 1.3.26
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **我 1.3.21 的改动把快照缓存的 `return` 删掉了**，只剩空 if → 缓存完全失效、`cacheTtlMs`/`errorCacheTtlMs` 成死配置、每次 snapshot 都打上游 | 中 | 修 | 恢复 `return { ...cached.value, ... }` |
+| 首次轮询失败后仍 `schedule(10_000)`，r23 承诺的「首步 1s」第三次没落地 | 中 | 修 | 改为 `schedule(1_000)` |
+| 0.4.91 改单调计时时丢了**请求级**排队预算：`budget` 每次尝试重算 → 承诺「同请求共享 queueTimeout」不成立 | 中低 | 修 | 用 `deadline` 算剩余预算，`elapsed >= budget` |
+| R26「停用 key 不再轮询」不成立：过滤读 `row.effective.providers`，真实 profile 行是 `entry.options/override` | 中低 | 修 | 改用 `pickEffectiveConfig(row).providers` |
+| `keyRef` 缺失时 `continue` 早于 blocked 归集 → 旧版快照的 `blocked:true` 被静默丢弃 | 低 | 修 | blocked 归集提前到 keyRef 校验之前 |
+| `toRatio`/`toTtwMs` 只写进 `pool.lastMigration`，`/state` 未透出 | 低 | 修 | `state.migration` 增加两字段 |
+
+审计行为回归结论：粘性/借用轮转/分摊/撞墙迁移/熔断/strike 归因/冻结样本/回拨/额度匹配/收养/撤回/回填/授权/429 休到窗重置/tokenworks 超时**全部成立**。
+
+单测 149/149；额度卡 39/39。
+
+**第二十七轮判定：1 个高危（文档）-> 连续无高危 0/3**

@@ -544,7 +544,10 @@ export function apply(ctx, config = {}) {
     // rollback hangs the request for the size of the jump.
     const mono = () => (typeof performance !== 'undefined' && performance && typeof performance.now === 'function' ? performance.now() : Date.now())
     const started = mono()
-    const budget = started + queueTimeoutMs
+    // The request owns one queue budget: a later attempt on another key must spend what is
+    // left of it, not start a fresh one (that multiplied the wait by the pool size).
+    const remainingForRequest = deadline === null ? queueTimeoutMs : Math.max(0, deadline - Date.now())
+    const budget = Math.min(queueTimeoutMs, remainingForRequest)
     let waited = 0
     const ticket = ++ticketSeq
     waitTickets.push(ticket)
@@ -566,8 +569,8 @@ export function apply(ctx, config = {}) {
           // covers the only idle key). Let the next waiter try instead of blocking it.
           waitTickets.push(waitTickets.shift())
         }
-        if (elapsed >= queueTimeoutMs) return null
-        const slice = Math.min(waitTickets.length > 1 ? 50 : 200, Math.max(1, queueTimeoutMs - elapsed))
+        if (elapsed >= budget) return null
+        const slice = Math.min(waitTickets.length > 1 ? 50 : 200, Math.max(1, budget - elapsed))
         await new Promise((resolve) => setTimeout(resolve, slice))
         waited = Math.round(mono() - started)
       }
@@ -1025,6 +1028,12 @@ export function apply(ctx, config = {}) {
         // malformed field) must not be applied to this key. Applying a stranger's numbers
         // either invents a wall or hides a real one.
         const reportedRef = typeof entry.keyRef === 'string' && entry.keyRef !== '' ? entry.keyRef : null
+        // A blocked verdict is independent of the quota numbers, so record it before
+        // deciding whether the numbers are usable.
+        if (entry.ok === true && typeof entry.blocked === 'boolean') {
+          idsWithBlockedFlag.add(id)
+          if (entry.blocked === true) blockedIds.add(id)
+        }
         if (reportedRef === null) {
           unmatchedRefs.add(id)
           if (keyRefMissingNoted === false) {
@@ -1777,7 +1786,7 @@ async function syncProviderRow(action) {
     }
     if (budgetPolling) void refreshBudgets().then(() => {
       failures = budgetPollState.ok === false ? 1 : 0
-      schedule(failures === 0 ? 30_000 : 10_000)
+      schedule(failures === 0 ? 30_000 : 1_000)
     })
     else schedule(30_000)
     return () => {
@@ -2584,7 +2593,11 @@ async function syncProviderRow(action) {
         to: pool.lastMigration.to ?? null,
         reason: pool.lastMigration.reason ?? null,
         ttwMs: Number.isFinite(pool.lastMigration.ttwMs) ? pool.lastMigration.ttwMs : null,
+        // The key we LEFT: these are why the migration happened.
         ratio: Number.isFinite(pool.lastMigration.ratio) ? pool.lastMigration.ratio : null,
+        // The key we moved TO, kept separate so the record is not misread.
+        toTtwMs: Number.isFinite(pool.lastMigration.toTtwMs) ? pool.lastMigration.toTtwMs : null,
+        toRatio: Number.isFinite(pool.lastMigration.toRatio) ? pool.lastMigration.toRatio : null,
         at: pool.lastMigration.at,
       },
       stickySize: pool.sticky.size,
