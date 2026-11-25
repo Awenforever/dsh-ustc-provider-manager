@@ -686,3 +686,14 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 
 **第十六轮判定：3 个高危（adversarial 1 + tokenworks 2）-> 连续无高危 0/3**
+
+### 第十七轮 r17-tokenworks-host（无高危，1 中高）v0.4.67 / 额度卡 1.3.10
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 保留 id 只在「补 provider 行」处拦，设置页仍可建名为 `llm` 的 key → 与 TokenWorks 原生行同 provider；自身 `ok:false` 时**原生行赢**（别的账号额度顶替本 key，实测 0.9→0.05），且 `blocked:false` 会把**平台封禁解封** | 中高 | 修 | 创建时即拒绝 `lb`/`llm`（`reserved-key-id`）；`RESERVED_KEY_IDS` 三处共用；用例断言 llm/LLM/lb 全拒、普通名可用 |
+| `ctx.get('tokenworksUsage')` 与 `snapshot` 属性读取在 try 之外：getter 抛错 → 整个 snapshot 抛 → 路由 500 → 墙全失效 | 中 | 修 | 包 try，异常按「无 tokenworks」降级 |
+| 合并用 `Object.assign({}, native, …)` 覆盖自身 `warnings`/`defaultProvider`，故障静默 | 中 | 修 | warnings 取并集，defaultProvider/generatedAt 回退到自身 |
+| 超时降级形状缺 `generatedAt`/`defaultProvider` | 低 | 修 | 同上继承 |
+
+单测 118 -> **120**。审计实测：原生行只含自身时 4 行池 key 全在；挂起 5s/30s/永不返回 → 5.0/8.0/8.0s 返回且 inFlight 已清；A 封禁+A 行失败+B 成功 → A 仍封；zh/en 并发 5s 互不阻塞。

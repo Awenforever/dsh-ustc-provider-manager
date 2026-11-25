@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.66';
+    const VERSION = '0.4.67';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
     function failText(reason) {
       const map = {
         'quota-unavailable': '额度数据不可用（撞墙防护暂不生效）',
+        'reserved-key-id': '这个名称是系统保留的（lb / llm），请换一个',
         'provider-route-owned-by-user': '该名已被你自己的 provider 占用，额度数据不可用',
         'provider-id-reserved': '这个名称与号池自身冲突，已跳过额度登记',
         'label-and-secret-required': '名称和 API Key 都不能为空',

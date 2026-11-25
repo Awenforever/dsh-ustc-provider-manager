@@ -54,6 +54,24 @@ export const inject = ['webServer', 'llm']
 
 const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
 
+/** Key ids that cannot be used: 'lb' is our own adapter, 'llm' is the tokenworks row. */
+const RESERVED_KEY_IDS = new Set(['lb', 'llm'])
+
+/**
+ * Serialise management writes for the whole process.
+ *
+ * "Check it is free, tag the ref, set the secret, commit the config" is not atomic, and a
+ * plugin reload starts a new apply() — a per-apply lock would let two adds interleave
+ * across that boundary and leave one key pointing at the other's secret.
+ */
+let writeChain = Promise.resolve()
+function withWriteLock(task) {
+  const run = writeChain.then(task, task)
+  // Keep the chain alive even when a task rejects.
+  writeChain = run.then(() => undefined, () => undefined)
+  return run
+}
+
 /** Effective config of one loader row, mirroring how the host composes patches. */
 function rowConfig(row) {
   // Prefer the loader's composed value: the home layer is applied last, so reading
@@ -959,13 +977,6 @@ export function apply(ctx, config = {}) {
    * the config" is not atomic; two concurrent adds of the same label would both pass
    * the check and the later set would overwrite the winner's secret.
    */
-  let writeChain = Promise.resolve()
-  function withWriteLock(task) {
-    const run = writeChain.then(task, task)
-    // Keep the chain alive even when a task rejects.
-    writeChain = run.then(() => undefined, () => undefined)
-    return run
-  }
 
   /** Write the key list back to this plugin's own config row. */
   /**
@@ -1069,7 +1080,7 @@ function desiredProviderRow(existing, action) {
   // the host's registerAdapter throw DUPLICATE_ADAPTER and drop the entire group.
   // 'ustc-llm' is the row a TokenWorks host publishes for its own account; a pool key
   // with that id would be merged away and silently lose its quota data.
-  if (action.id === 'lb' || action.id === 'llm' || 'ustc-' + action.id === PROVIDER) {
+  if (RESERVED_KEY_IDS.has(action.id) || 'ustc-' + action.id === PROVIDER) {
     return { remove: false, skip: 'provider-id-reserved', row: null }
   }
   if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {
@@ -1951,6 +1962,9 @@ async function syncProviderRow(action) {
         return
       }
       const id = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || ('key-' + Date.now())
+      // These ids belong to this plugin's own adapter and to the TokenWorks quota row. A
+      // key that took one would silently inherit another account's quota and block state.
+      if (RESERVED_KEY_IDS.has(id)) { json(response, { ok: false, reason: 'reserved-key-id' }); return }
       if (pool.keys.some((key) => key.id === id)) { json(response, { ok: false, reason: 'duplicate-id' }); return }
       const ref = refFor(label)
       // Check before writing: a collision would silently rotate another key's secret.

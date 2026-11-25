@@ -1288,3 +1288,73 @@ test('a blocked key keeps its block when its own row fails', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('a reloaded plugin still serialises adds', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const firstRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  // Hold the first commit open so the second add really interleaves instead of lining up.
+  const realEdit = ctx.configEditor.edit
+  let held = null
+  let seen = 0
+  ctx.configEditor.edit = async (...args) => {
+    seen += 1
+    if (seen === 1) await new Promise((resolve) => { held = resolve })
+    return realEdit(...args)
+  }
+  const post = (route, secret) => {
+    const captured = { body: null }
+    return route.handler({
+      method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+      headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+      socket: { remoteAddress: '127.0.0.1' },
+      on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'reload', secret })); if (event === 'end') handler() },
+    }, { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} }).then(() => captured.body)
+  }
+  // Start the first add, then reload the plugin while it is still in flight. A per-apply
+  // lock would give the second add a fresh chain and let it interleave.
+  const slow = post(firstRoute, 'sk-reload-first')
+  apply(ctx, { keys: [], managed: true })
+  const secondRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  const fast = post(secondRoute, 'sk-reload-second')
+  // Let the first add reach the edit, start the second, then release the first.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const fastStarted = fast
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  if (held !== null) held()
+  const [a, b] = await Promise.all([slow, fastStarted])
+  const winners = [a, b].filter((body) => body && body.ok === true)
+  assert.equal(winners.length, 1, 'exactly one add may win across a reload: ' + JSON.stringify([a, b]))
+  const stored = await ctx.credentials.resolve('USTC_POOL_RELOAD_API_KEY')
+  const expected = a.ok === true ? 'sk-reload-first' : 'sk-reload-second'
+  assert.equal(stored && stored.value, expected, 'the stored secret must belong to the winning add')
+})
+
+test('a key cannot take a reserved id', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  const post = async (label) => {
+    const captured = { body: null }
+    await keysRoute.handler({
+      method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+      headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+      socket: { remoteAddress: '127.0.0.1' },
+      on(event, handler) { if (event === 'data') handler(JSON.stringify({ label, secret: 'sk-reserved-' + label })); if (event === 'end') handler() },
+    }, { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    return captured.body
+  }
+  // 'llm' would collide with the tokenworks quota row; 'lb' with this plugin's adapter.
+  assert.equal((await post('llm')).reason, 'reserved-key-id')
+  assert.equal((await post('LLM')).reason, 'reserved-key-id')
+  assert.equal((await post('lb')).reason, 'reserved-key-id')
+  assert.equal((await post('alice')).ok, true, 'a normal name still works')
+})
