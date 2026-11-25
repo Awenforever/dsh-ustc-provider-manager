@@ -857,6 +857,6 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 
 真 asar 实测时序：webServer/llm 0ms、configEditor 0.2–0.5ms（时移版 120–225ms）、**credentials 0.6–2.8s**、adapter 注册 51–62ms（editor 就绪）/ 4.1–5.6s（需撤回残留行）。
 
-单测 129 -> **130**。
+单测保持 **129**（本轮未新增用例，只调整实现顺序）。
 
 **第十九轮判定：1 个高危（IPv6，已修）-> 连续无高危 0/3**
