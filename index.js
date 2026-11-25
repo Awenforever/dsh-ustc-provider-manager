@@ -746,7 +746,7 @@ export function apply(ctx, config = {}) {
         // Strike is normally attributed when another key serves the same request (see the
         // success path). With a single key there is nobody else to blame, so a repeated
         // failure is this key's own.
-        if (pool.keys.length === 1 && !storeFailure) {
+        if (pool.keys.length === 1 && !storeFailure && code !== 'STORE_NOT_READY') {
           pool.strike(key.id, Date.now(), { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
         }
         // A pool-wide failure (shared gateway 5xx, network) says nothing about this key.
@@ -822,7 +822,10 @@ export function apply(ctx, config = {}) {
         pool.release(key.id)
       }
     }
-    recordFailure(lastError && lastError.code ? lastError.code : null)
+    // STORE_NOT_READY is a startup race, not a provider failure: counting it would trip
+    // the fuse during the 0.6-2.8s window the credential store needs.
+    const countsForFuse = lastError !== null && lastError.code !== 'STORE_NOT_READY'
+    recordFailure(countsForFuse ? lastError.code : null)
     const failure = lastError && lastError.failure ? lastError.failure : null
     const safeMessage = scrub(String(lastError && lastError.message || 'all attempts failed'))
     throw new UpstreamError('all attempts failed: ' + safeMessage, {
@@ -925,6 +928,8 @@ export function apply(ctx, config = {}) {
       const body = await response.json()
       const observations = {}
       const unmatchedRefs = new Set()
+      // One note per process: a persistent mismatch would otherwise flush the log buffer.
+      let keyRefMissingNoted = false
       const blockedIds = new Set()
       const idsWithBlockedFlag = new Set()
       for (const entry of Array.isArray(body.keys) ? body.keys : []) {
@@ -935,8 +940,19 @@ export function apply(ctx, config = {}) {
         // A leftover provider row and a freshly added key can share a label but not a
         // credential. Applying the wrong key's numbers would either invent a wall or hide
         // a real one, so a mismatched ref counts as "no data".
-        const reportedRef = typeof entry.keyRef === 'string' ? entry.keyRef : null
-        if (reportedRef !== null && typeof target.credential === 'string' && reportedRef !== target.credential) {
+        // Fail closed: a snapshot that does not name the credential (older quota, proxy,
+        // malformed field) must not be applied to this key. Applying a stranger's numbers
+        // either invents a wall or hides a real one.
+        const reportedRef = typeof entry.keyRef === 'string' && entry.keyRef !== '' ? entry.keyRef : null
+        if (reportedRef === null) {
+          unmatchedRefs.add(id)
+          if (keyRefMissingNoted === false) {
+            keyRefMissingNoted = true
+            note({ kind: 'budget-keyref-missing', provider: id })
+          }
+          continue
+        }
+        if (typeof target.credential === 'string' && reportedRef !== target.credential) {
           unmatchedRefs.add(id)
           continue
         }

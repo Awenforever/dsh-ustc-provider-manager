@@ -1010,7 +1010,7 @@ test('a key-level quota failure is not reported as fresh', async (t) => {
   globalThis.fetch = async (url) => {
     if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
       return new Response(JSON.stringify({ keys: [{
-        provider: 'ustc-fq', ok: false, stale: true, error: 'timeout',
+        provider: 'ustc-fq', keyRef: 'USTC_FQ_API_KEY', ok: false, stale: true, error: 'timeout',
         windows: [{ id: '24h', used: 50, limit: 100, state: 'active', source: 'key' }],
       }] }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
@@ -1148,7 +1148,7 @@ test('an ok:false snapshot without stale is still not fresh', async (t) => {
   globalThis.fetch = async (url) => {
     if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
       return new Response(JSON.stringify({ keys: [{
-        provider: 'ustc-ns', ok: false,
+        provider: 'ustc-ns', keyRef: 'USTC_NS_API_KEY', ok: false,
         windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }],
       }] }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
@@ -1283,8 +1283,8 @@ test('a blocked key keeps its block when its own row fails', async (t) => {
     const pool = ctx.__poolForTest
     // First poll: ban is blocked, fine is healthy.
     snapshot = { keys: [
-      { provider: 'ustc-ban', ok: true, blocked: true, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] },
-      { provider: 'ustc-fine', ok: true, blocked: false, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] },
+      { provider: 'ustc-ban', keyRef: 'USTC_BAN_API_KEY', ok: true, blocked: true, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] },
+      { provider: 'ustc-fine', keyRef: 'USTC_FINE_API_KEY', ok: true, blocked: false, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] },
     ] }
     // The poller may already be mid-flight; retry until this snapshot has landed.
     for (let i = 0; i < 40 && pool.keys.find((key) => key.id === 'ban').platformBlocked !== true; i++) {
@@ -1294,8 +1294,8 @@ test('a blocked key keeps its block when its own row fails', async (t) => {
     assert.equal(pool.keys.find((key) => key.id === 'ban').platformBlocked, true, 'the ban must be recorded')
     // Second poll: ban's own row fails, fine still succeeds.
     snapshot = { keys: [
-      { provider: 'ustc-ban', ok: false, windows: [] },
-      { provider: 'ustc-fine', ok: true, blocked: false, windows: [{ id: '24h', used: 12, limit: 100, state: 'active', source: 'key' }] },
+      { provider: 'ustc-ban', keyRef: 'USTC_BAN_API_KEY', ok: false, windows: [] },
+      { provider: 'ustc-fine', keyRef: 'USTC_FINE_API_KEY', ok: true, blocked: false, windows: [{ id: '24h', used: 12, limit: 100, state: 'active', source: 'key' }] },
     ] }
     for (let i = 0; i < 40; i++) {
       await new Promise((resolve) => setTimeout(resolve, 25))
@@ -1417,7 +1417,7 @@ test('the budget poll keeps working after the first success', async (t) => {
     if (!String(url).startsWith('http://127.0.0.1:')) throw new Error('bad origin ' + url)
     if (String(url).includes('/dsh-ustc-quota/snapshot')) {
       polls += 1
-      return new Response(JSON.stringify({ keys: [{ provider: 'ustc-keep', ok: true, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] }] }),
+      return new Response(JSON.stringify({ keys: [{ provider: 'ustc-keep', keyRef: 'USTC_KEEP_API_KEY', ok: true, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] }] }),
         { status: 200, headers: { 'content-type': 'application/json' } })
     }
     return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
@@ -1769,4 +1769,37 @@ test('the slow path adopts stranded refs too', async (t) => {
   }
   assert.ok(orphans.includes('USTC_POOL_STRAY_API_KEY'),
     'a stranded credential must be adopted on the settle path too, got ' + JSON.stringify(orphans))
+})
+
+test('a snapshot without keyRef sets no wall', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-nr': { displayName: 'nr', baseURL: 'https://nr.test/', apiKeyEnv: 'USTC_NR_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_NR_API_KEY', 'sk-nr')
+  const realFetch = globalThis.fetch
+  // An older quota plugin (or a proxy) may omit keyRef. Its numbers belong to SOME key,
+  // not necessarily this one, so they must not become this key's wall.
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
+      return new Response(JSON.stringify({ keys: [{ provider: 'ustc-nr', ok: true, windows: [{ id: '24h', used: 99, limit: 100, state: 'active', source: 'key' }] }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'nr', label: 'nr', credential: 'USTC_NR_API_KEY' }], managed: true })
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      await ctx.__refreshBudgetsForTest()
+      if (ctx.__poolForTest.keys[0].budgets['24h'] !== undefined) break
+    }
+    const key = ctx.__poolForTest.keys[0]
+    assert.equal(key.budgets['24h'], undefined,
+      'a snapshot that does not name the credential must not set a wall: ' + JSON.stringify(key.budgets))
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
