@@ -154,6 +154,23 @@ dsh plugin --profile desktop remove dsh-ustc-provider-manager
 
 `-Profile` 现在是**必填**的。省略它不会「自动猜一个」，而是直接拒绝运行（exit 2）：早先的版本会改写所有声明了 `agent-default-model` 的 profile，在有多套 profile 的机器上会波及无关配置。确实要全部处理时显式传 `-AllProfiles`。
 
+### 卸载后仍会保留的东西
+
+`dsh plugin remove` 会卸载代码、注销 adapter，但**不会**删除：
+
+- `.credentials.yaml` 里由本插件创建的 `USTC_POOL_<SLUG>_API_KEY` 凭据（明文文件）；
+- profile `cordis.patch.yml` 里本插件写的 provider 行与 Key 列表（含停用状态）。
+
+插件在卸载时会尝试收回自己写的 provider 行；凭据必须显式清理：
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile desktop -DryRun
+powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile desktop
+```
+
+该脚本会先备份（`.bak-cleanup-<时间戳>`）再删除 `apiKeyEnv: USTC_POOL_*` 的行与同名凭据。
+重装插件时，残留的 Key 列表会被继承（包括停用状态），这也是要清理的原因。
+
 ## 已知限制
 
 - **单把 Key 时熔断仍会触发，只是更慢**：唯一的 Key 连续失败后会被 strike 冷却 60 秒，冷却内的请求在准入处直接返回「冷却中」而不计入熔断；但每次真正发到上游的尝试都会计数，累计到阈值（默认 5 次）仍会熔断 60 秒。

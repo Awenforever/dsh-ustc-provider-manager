@@ -1374,3 +1374,11 @@ warning: the payload wrote no marker within 180 s
 **残留实测**：热卸载 ≤2s 生效（`/state` 404、插件目录与 bundles 清空）；卸载中在飞请求仍正常完成（5.14s，无 abort）；冷启动带残留 patch 条目仍能起（仅打印 not found）；两仓跨版本混装（0.4.90+1.3.32、0.4.105+1.3.17）均可用。
 
 **第三十二轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第三十二轮补：卸载残留的处置（0.4.107）
+
+- 插件卸载时新增 `withdrawPoolRows()`：一次性删除所有 `apiKeyEnv: USTC_POOL_*` 的 provider 行（此前只处理保留 id，普通 Key 的行留在配置里，模型选择器会列出永远无法认证的 provider）。
+- 新增 `scripts/cleanup-uninstall.ps1`：显式清理 provider 行与 `.credentials.yaml` 中的 `USTC_POOL_*` 凭据，先备份再删除，`-DryRun` 可预演。**凭据不在卸载时自动删除**——那是用户的密钥，需要显式动作。
+- README 新增「卸载后仍会保留的东西」章节。
+
+**未写自动守卫**：为 `withdrawPoolRows` 写了 3 版测试，桩上下文里 effect 的清理函数（异步 effect 返回 Promise）拿不到，`disposeAll()` 根本走不到该路径，两方向都不判别，按规矩删除。该项标注「修复已做、待真机审计复核」。

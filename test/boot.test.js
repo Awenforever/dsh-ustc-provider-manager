@@ -2012,3 +2012,4 @@ test('key writes never edit the config concurrently', async (t) => {
   await Promise.all([call(false), call(true), call(false)])
   assert.equal(peak, 1, 'two config edits ran at the same time (peak concurrency ' + peak + ')')
 })
+

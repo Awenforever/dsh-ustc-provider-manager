@@ -1340,6 +1340,38 @@ async function withdrawReservedRows() {
   }
   return { ok: pending.length === 0, pending }
 }
+/**
+ * Strip every provider row this plugin wrote, in one config write.
+ *
+ * On unload the adapter is gone, so those rows can only confuse the model picker: they
+ * name a provider that cannot authenticate. Reserved ids are included.
+ */
+async function withdrawPoolRows() {
+  const editor = ctx.get('configEditor')
+  if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') return
+  let target = null
+  try {
+    const rows = editor.configuration()
+    target = (Array.isArray(rows) ? rows : []).find((row) => {
+      const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+      return name === PI_AI_PLUGIN
+    }) ?? null
+  } catch { return }
+  if (target === null) return
+  await editor.edit(target.entry, (current) => {
+    const providers = current && typeof current === 'object' && current.providers && typeof current.providers === 'object'
+      ? current.providers
+      : {}
+    const kept = {}
+    for (const [id, value] of Object.entries(providers)) {
+      const ref = value && typeof value.apiKeyEnv === 'string' ? value.apiKeyEnv : ''
+      if (ref.startsWith(POOL_REF_PREFIX)) continue
+      kept[id] = value
+    }
+    return Object.assign({}, current, { providers: kept })
+  })
+}
+
 function desiredProviderRow(existing, action) {
   if (action.remove === true) {
     const poolOwned = existing && typeof existing.apiKeyEnv === 'string'
@@ -1762,6 +1794,10 @@ async function syncProviderRow(action) {
     return () => {
       cancelled = true
       try { registration?.replace?.([]) } catch {}
+      // The provider rows we wrote point at an adapter that no longer exists; leaving them
+      // makes the model picker offer providers that can never authenticate. Best effort and
+      // deliberately not awaited: disposal must not block on a config write.
+      void withdrawPoolRows().catch(() => { /* next start reclaims them */ })
     }
   }, 'dsh-ustc-provider-manager: adapter')
 
