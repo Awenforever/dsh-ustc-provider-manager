@@ -197,9 +197,11 @@ const sharedPools = new Map() // baseURL -> { pool, fuse }
 export function apply(ctx, config = {}) {
   const configuredKeys = Array.isArray(config.keys) ? config.keys : []
   const managed = config.managed === true
-  const discovered = managed || configuredKeys.length > 0 || config.autoDiscover === false
-    ? []
-    : discoverKeysFromConfig(ctx.get('configEditor'))
+  // Discovery needs configEditor, which is published after plugin apply on a real cold
+  // start. An empty result here may mean "no keys" OR "the editor was not up yet", so the
+  // resolution is re-run once the service appears (see resolveKeys in settle()).
+  const shouldDiscover = !(managed || configuredKeys.length > 0 || config.autoDiscover === false)
+  const discovered = shouldDiscover ? discoverKeysFromConfig(ctx.get('configEditor')) : []
   const keys = configuredKeys.length > 0 ? configuredKeys : discovered
   const baseURL = typeof config.baseURL === 'string' && config.baseURL.trim() !== ''
     ? config.baseURL.trim()
@@ -343,7 +345,12 @@ export function apply(ctx, config = {}) {
   async function resolveApiKey(ref, signal) {
     if (typeof ref !== 'string' || ref === '') return undefined
     const credentials = ctx.get('credentials')
-    if (credentials && typeof credentials.resolve === 'function') {
+    if (credentials === undefined || credentials === null) {
+      // The service is published seconds after start-up. Treating that window as "the key
+      // has no credential" rests the key for a minute while the credential is in fact fine.
+      throw new UpstreamError('credential store is not ready yet', { code: 'STORE_NOT_READY' })
+    }
+    if (typeof credentials.resolve === 'function') {
       try {
         // resolve() answers { value, source }, not a bare string. A hung credential
         // store must not pin a slot forever, and an IO error is not a dead key.
@@ -731,7 +738,8 @@ export function apply(ctx, config = {}) {
         const status = error && Number.isFinite(error.status) ? error.status : 0
         note({ kind: 'attempt-failed', rid, scope, key: key.id, code, message: scrub(String(error && error.message || error)).slice(0, 200) })
         pool.noteKeyError(key.id, { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
-        const keyScopedEarly = code === 'RATE_LIMIT' || code === 'QUOTA' || code === 'AUTH' || code === 'MISSING_CREDENTIAL'
+        // A store that is still starting up is nobody's fault: it must not cool the key.
+    const keyScopedEarly = code === 'RATE_LIMIT' || code === 'QUOTA' || code === 'AUTH' || code === 'MISSING_CREDENTIAL'
         // A credential-store failure is global, not this key's fault: blaming the key
         // would rest every key and then report the wrong reason.
         const storeFailure = code === 'TRANSPORT' && /credential|keyring|vault/i.test(String(error && error.message || ''))
@@ -807,6 +815,7 @@ export function apply(ctx, config = {}) {
           || code === 'EMPTY_RESPONSE'
           || code === 'STREAM_CLOSED'
           || code === 'INVALID_RESPONSE'
+          || code === 'STORE_NOT_READY'
         if (!retryable) throw scrubError(error)
         // Network and gateway failures say nothing about this key: do not idle it.
       } finally {
@@ -1016,6 +1025,25 @@ export function apply(ctx, config = {}) {
       clearTimeout(timeout)
       budgetFetchInFlight = false
     }
+  }
+
+  /**
+   * Resolve the pool's key list, retrying discovery now that configEditor is up.
+   *
+   * A zero-config profile keeps its keys only in the pi-ai provider rows. If the editor was
+   * not ready at apply() time the first pass returns nothing, and registering that empty
+   * pool turns every request into NO_KEY (which the host does not retry) while the settings
+   * page says "no keys yet" — a dead install that looks healthy.
+   */
+  function resolveKeys(editor) {
+    if (configuredKeys.length > 0) return configuredKeys
+    if (!shouldDiscover) return []
+    if (editor === undefined || editor === null) return discovered
+    try {
+      const late = discoverKeysFromConfig(editor)
+      if (late.length > 0) return late
+    } catch { /* fall through to the first result */ }
+    return discovered
   }
 
   /**
@@ -1329,6 +1357,30 @@ async function syncProviderRow(action) {
     if (fixed > 0) note({ kind: 'provider-rows-reconciled', count: fixed })
   }
 
+  /**
+   * Surface credentials a previous process left mid-add.
+   *
+   * Runs after the withdrawal, not before: both edit the same config file, and whichever
+   * wins the 2s package.json.lock makes the other time out — losing the withdrawal would
+   * leave a colliding provider row behind for the whole session.
+   */
+  async function adoptOrphans() {
+    const editor = await waitForService('configEditor')
+    if (editor === null) {
+      note({ kind: 'orphans-skipped', reason: 'no-config-editor' })
+      return
+    }
+    // The credential store comes up seconds later than the editor; without it a ref cannot
+    // be verified, and treating "unknown" as "configured" would grant overwrite rights.
+    const store = await waitForService('credentials')
+    if (store === null) {
+      note({ kind: 'orphans-skipped', reason: 'no-credentials' })
+      return
+    }
+    const adopted = await adoptStrandedRefs(store)
+    if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
+  }
+
   /** Refs this pool tagged as "being added" but never committed to the key list. */
   function pendingRefsFrom(config) {
     const list = config && Array.isArray(config.pendingRefs) ? config.pendingRefs : []
@@ -1483,25 +1535,9 @@ async function syncProviderRow(action) {
     // Refs a previous process left mid-add are invisible otherwise: the credential is
     // written but no key references it, and the in-memory set died with that process.
     // Adoption consults the credential store, which is async.
-    void (async () => {
-      try {
-        const editor = await waitForService('configEditor')
-        if (editor === null) {
-          note({ kind: 'orphans-skipped', reason: 'no-config-editor' })
-          return
-        }
-        // The credential store can come up seconds later than the editor; without it a ref
-        // cannot be verified, and treating "unknown" as "configured" would grant this pool
-        // overwrite rights over a credential it never wrote.
-        const store = await waitForService('credentials')
-        if (store === null) {
-          note({ kind: 'orphans-skipped', reason: 'no-credentials' })
-          return
-        }
-        const adopted = await adoptStrandedRefs(store)
-        if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
-      } catch { /* adoption is best effort */ }
-    })()
+    // Adoption is started by settle(), AFTER the withdrawal: its pendingRefs cleanup is a
+    // config edit too, and whichever edit wins the 2s package.json.lock makes the other
+    // It runs from settle() instead (see adoptOrphans).
     // The host rejects a duplicate provider id for the WHOLE group, so a stale row must be
     // gone before registration. This is the upgrade path from <=0.4.66: withdrawing after
     // registering leaves the plugin dead until the next restart, because apply() throws.
@@ -1524,6 +1560,7 @@ async function syncProviderRow(action) {
       }
       // Advertise keys that predate the provider rows, now that registration is done.
       void backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
+      void adoptOrphans().catch(() => { /* adoption is best effort */ })
       return () => {
         cancelled = true
         try { registration?.replace?.([]) } catch {}
@@ -1534,8 +1571,19 @@ async function syncProviderRow(action) {
       if (cancelled || settled) return
       settled = true
       if (editor === null) {
-        note({ kind: 'config-editor-missing' })
-      } else {
+        // Without the editor we cannot see a colliding provider row. Registering blind
+        // risks DUPLICATE_ADAPTER, which takes the other plugin's routes down with it.
+        note({ kind: 'config-editor-missing', skipped: 'register' })
+        return
+      }
+      {
+        // Re-run discovery now that the editor is readable: the apply-time pass may have
+        // seen nothing and configuring an empty pool kills every request with NO_KEY.
+        const lateKeys = resolveKeys(editor)
+        if (lateKeys.length !== pool.keys.length || lateKeys.length > 0) {
+          pool.configure(lateKeys)
+          if (lateKeys.length > 0) note({ kind: 'keys-resolved-late', count: lateKeys.length })
+        }
         const stale = reservedRowsPresent()
         if (stale.length > 0) {
           const result = await withdrawReservedRows()

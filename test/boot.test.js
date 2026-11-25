@@ -1686,3 +1686,62 @@ test('a credential that cannot be described stays tagged', async (t) => {
   assert.ok((captured.body.log || []).some((entry) => entry.kind === 'orphans-skipped'),
     'the skip must be visible')
 })
+
+test('a late editor still discovers a zero-config pool', async (t) => {
+  const { apply } = await import('../index.js')
+  // The stock upgrade path: no managed keys, every key lives in a pi-ai provider row.
+  // On a cold start the editor appears after apply(); if the pool is configured empty it
+  // stays empty and every request fails with NO_KEY, which the host does not retry.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-late': { displayName: 'late', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_LATE_API_KEY' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_LATE_API_KEY', 'sk-late')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  const realEditor = ctx.configEditor
+  let editor
+  const realGet = ctx.get
+  ctx.get = (name) => (name === 'configEditor' ? editor : realGet(name))
+  // No managed flag, no explicit keys: discovery is the only source.
+  apply(ctx, { managed: false })
+  editor = realEditor
+  const pool = ctx.__poolForTest
+  for (let i = 0; i < 80 && pool.keys.length === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(pool.keys.length > 0,
+    'a pool whose keys live in provider rows must not stay empty after a late editor')
+  assert.equal(pool.keys[0].id, 'late')
+})
+
+test('a request during the credential store start-up does not cool the key', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-nr': { displayName: 'nr', baseURL: 'https://nr.test/', apiKeyEnv: 'USTC_NR_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_NR_API_KEY', 'sk-nr')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  // The store is published seconds after start-up; a request that lands in that window
+  // must not rest the key for a minute while the credential is actually fine.
+  const realStore = ctx.credentials
+  const realGet = ctx.get
+  ctx.get = (name) => (name === 'credentials' ? undefined : realGet(name))
+  apply(ctx, { keys: [{ id: 'nr', label: 'nr', credential: 'USTC_NR_API_KEY' }], managed: true })
+  ctx.__resetFuseForTest()
+  const pool = ctx.__poolForTest
+  const adapter = ctx.adapters.get('ustc-lb')
+  assert.ok(adapter, 'the adapter must be registered')
+  const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+  let outcome = 'served'
+  try {
+    for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'nr-1' })) { /* drain */ }
+  } catch (error) { outcome = String(error && (error.code || error.message) || error) }
+  assert.notEqual(outcome, 'served')
+  const key = pool.keys[0]
+  const rested = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > Date.now() + 5_000
+  assert.equal(rested, false, 'a start-up window must not cool the key, got ' +
+    (rested ? Math.round((key.cooldownUntil - Date.now()) / 1000) + 's' : 'none'))
+  ctx.get = realGet
+  ctx.credentials = realStore
+})

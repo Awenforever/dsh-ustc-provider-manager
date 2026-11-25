@@ -884,3 +884,17 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 | `budgetPoll.reason` 存未 scrub 的原始异常串并直出 /state | 低 | 修 | 输出时统一 scrub |
 
 单测 133 -> **134**；额度卡 34/34。审计确认：**本机网卡自证不可伪造**——真机远端 NAS 伪造 `Host: 127.0.0.1/[::1]/本机IP`、`X-Forwarded-For`、`X-Real-IP`、`Forwarded`、`Host: [::ffff:127.0.0.1]` 全部 403，仅带 adminToken 得 200；`bareAddress` 72 格矩阵无绕过；/state 与 /keys 不含密钥。
+
+### 第二十轮 audit20-timing（1 高危）v0.4.79
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **零配置 key 发现只在 apply 同步跑一次**：editor 晚到/缺失时 `keys=[]` 被 configure，随后仍撤残留行并注册空池 → 全部请求 NO_KEY（宿主不重试），设置页却提示「还没有 Key」 | **高** | 修 | `resolveKeys(editor)` 在 settle 的 `waitForService` 之后、撤回之前重新发现并 `pool.configure`；用例「晚到 editor + 未 managed + key 仅在 provider 行 → pool.keys 非空」，去掉重发现即红 |
+| adoption 的 pendingRefs 清理与撤回抢同一 `package.json.lock`（editor 晚到时 adoption 先赢 → 撤回超时 → 不注册） | 中高 | 修 | 收养改为 `adoptOrphans()`，只在 settle（撤回+注册）之后运行 |
+| 请求落在 credentials 启动窗口时把「服务未发布」当「凭据不存在」→ MISSING_CREDENTIAL + 该 key 冷却 60s | 中 | 修 | 新增 `STORE_NOT_READY`（可重试、不冷却） |
+| editor 缺失时盲注册：host 已注册残留 ustc-lb → DUPLICATE_ADAPTER 被 catch，无 adapter/无路由，旧 pi-ai 行直连 | 中高 | 修 | 无 editor 时不注册，记 `config-editor-missing{skipped:register}` |
+| 反向竞争：editor 准时而 credentials 晚 2s 时 adoption 的 clear 等锁超时（pending 留存，下次重试，无功能影响） | 低 | 已随上面顺带缓解 | 收养整体延后到注册之后 |
+
+单测 134 -> **136**。审计 9 格时序矩阵：managed 的 6 格（editor 准时/晚到 2s）全部先撤行后注册；credentials 三态不阻塞撤回/注册。
+
+**第二十轮判定：1 个高危（时序：零配置空池）-> 连续无高危 0/3**
