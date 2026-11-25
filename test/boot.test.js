@@ -1873,3 +1873,38 @@ test('a backwards clock does not extend the breaker', async (t) => {
   }
 })
 
+
+test('a rolled-back clock does not block admission on a resting key', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-rest': { displayName: 'rest', baseURL: 'https://rest2.test/', apiKeyEnv: 'USTC_REST_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_REST_API_KEY', 'sk-rest')
+  let calls = 0
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/')) return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    calls += 1
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'rest', label: 'rest', credential: 'USTC_REST_API_KEY' }], managed: true })
+    const pool = ctx.__poolForTest
+    const now = Date.now()
+    // A decimal clock rollback looks like this: the rest was "set" ten minutes in the
+    // future. hardBlock must treat it as over, and admission must agree.
+    pool.keys[0].cooldownUntil = now + 60_000
+    pool.keys[0].cooldownSetAt = now + 600_000
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let outcome = 'served'
+    try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'rest2-1' })) { /* drain */ } } catch (error) { outcome = error.code }
+    // hardBlock already treats the rest as over; admission must agree, or the key looks
+    // eligible while every request is refused with RATE_LIMIT.
+    assert.notEqual(outcome, 'RATE_LIMIT', 'a rolled-back rest must not refuse the request: ' + outcome)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

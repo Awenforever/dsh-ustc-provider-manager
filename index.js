@@ -7,7 +7,7 @@
  * Keys never leave this process: the client half only sees pool state.
  */
 
-import { KeyPool, eligibility as poolEligibility, recentHits } from './pool.js'
+import { KeyPool, eligibility as poolEligibility, recentHits, cooldownRemaining } from './pool.js'
 import { buildBody, postStream, translateChunk, UpstreamError } from './upstream.js'
 import { VERSION } from './version.js'
 import { networkInterfaces } from 'node:os'
@@ -239,6 +239,7 @@ export function apply(ctx, config = {}) {
     ctx.__poolForTest = pool
     ctx.__refreshBudgetsForTest = () => refreshBudgets()
     ctx.__forceFuseTrippedAt = (value) => { fuse.trippedAt = value }
+    ctx.__nowForTest = null
     ctx.__resetFuseForTest = () => {
       fuse.stage = 'pass'
       fuse.failures = 0
@@ -320,6 +321,8 @@ export function apply(ctx, config = {}) {
   function recordSuccess() {
     fuse.failures = 0
     fuse.trippedAt = 0
+    // A recovered pool must not keep reporting the fault that tripped it.
+    fuse.lastCode = null
   }
 
   function recordFailure(code = null) {
@@ -483,7 +486,7 @@ export function apply(ctx, config = {}) {
     const waits = pool.keys
       .filter((key) => key.enabled)
       .map((key) => {
-        const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
+        const cooldown = cooldownRemaining(key, now)
         // Same rule as hardBlock: a timestamp in the future (clock rollback) is not a
         // recent request, or the key looks rate-limited for as long as the drift lasts.
         const recentHits = recentHitsOf(key, now)
@@ -524,7 +527,7 @@ export function apply(ctx, config = {}) {
     const soonestRecovery = Math.min(...pool.keys
       .filter((key) => key.enabled)
       .map((key) => {
-        const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
+        const cooldown = cooldownRemaining(key, now)
         // Only a key that is actually rate-limited has an rpm recovery time. The shared
         // helper applies the same future-timestamp rule as hardBlock; this is the third
         // copy of that rule and it had already drifted twice.
@@ -2087,7 +2090,12 @@ async function syncProviderRow(action) {
     path: ROUTE + '/trip',
     handler: (request, response) => {
       if (debugDenied(request, response)) return
-      if (debugDenied(request, response)) return
+      // Idempotent while already tripped: re-tripping would extend the cooldown and make a
+      // drill look like a longer outage than it is.
+      if (fuse.trippedAt !== 0) {
+        json(response, { already: true, failures: fuse.failures, tripped: true, stage: fuseStage() })
+        return
+      }
       recordFailure()
       json(response, { failures: fuse.failures, tripped: fuse.trippedAt !== 0 })
     },

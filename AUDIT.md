@@ -1086,3 +1086,26 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 单测 145/145；额度卡 35/35。
 
 **第二十五轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第二十五轮 audit25-cross（1 高危）+ audit25-bphase（无高危，2 中高）v0.4.94
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 回拨后冷却预检仍用原始 `cooldownUntil-now`：`hardBlock` 判可用、`pool.admit()` 返回 key，但 `admitWithWait` 因 `soonestRecovery > queueTimeout` 直接拒绝 → 全池 RATE_LIMIT、0 上游。**同一规则第三次漏副本** | **高** | 修 | 抽 `cooldownRemaining(key, now)` 供 `hardBlock`/两处 `soonestRecovery`/`onRateLimited`/`/state.cooldownMs` 共用；用例「回拨后 resting key 请求不得 RATE_LIMIT」，双副本回退即红 |
+| 回拨后新的 429/QUOTA 无法覆盖更长的旧冷却 | 中 | 修 | `now < cooldownSetAt` 时无条件覆盖 |
+| 三窗不对称时准入按 inflight 等额分配 → 92% 需求 93.5–95.6%（对称 98.4–99.6%） | 中（效率回归） | 待办 | 按有效日容量加权；实测 weight=100/100/140 仅 +1.4pp |
+| 回滚脚本省略 `-Profile` 会改写**所有** profile（真配置拷贝实测 3 份被改） | 中高 | 修 | 改为必填，裸跑 exit 2 并说明；全量需显式 `-AllProfiles` |
+| 卸载插件不会回落：默认模型仍指 `ustc-lb` → `NO_ADAPTER` | 中高 | 修（文档） | README 增「卸载前必须先回滚」章节；脚本在安装包内，卸载后不可用 |
+| home 层仍胜出时脚本只报 fail、不还原备份，与 README「backup restored」不符 | 中 | 修 | 该分支还原备份并改文案 |
+| 单 key 池熔断不可达（strike 冷却先接管） | 中 | 修（文档） | README 已知限制写明「保护由单 Key 冷却承担」 |
+| `/trip` 在已熔断时继续 +1 并重置 `trippedAt`（延长冷却） | 低 | 修 | 幂等返回 `already:true` |
+| 恢复后 `fuse.lastCode` 仍留旧错误 | 低 | 修 | `recordSuccess` 清空 |
+| headless CLI 会因缺 `webServer` 挂起 | 低 | 修（文档） | README 已知限制写明 |
+
+**7 天交叉矩阵**：57%→99.3–100%、84%→98.9–99.8%、92% 对称 3-key→98.4–99.6%、不对称→93.5–95.6%。注入封禁/quota 500/回拨/单 key 三连：**0 次可避免 429、0 次派发到封禁或已知撞墙 key**。
+
+**熔断演练（真机）**：`/trip` → blocked（ra 59989）→ 第 6 次 LB_TRIPPED 0 上游 → 60s 后探针 4250ms 成功 → pass，全程 64.4s。
+
+单测 145 -> **146**。
+
+**第二十五轮判定：2 个高危 -> 连续无高危 0/3**

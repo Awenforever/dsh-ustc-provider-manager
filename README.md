@@ -140,7 +140,25 @@ it is required.
 
 MIT
 
+## 卸载与回滚顺序（重要）
+
+**卸载插件前必须先回滚默认模型**，否则新会话会以 `NO_ADAPTER: no adapter registered for provider "ustc-lb"` 失败——默认模型仍指向号池，而号池已经不在。
+
+```
+# 1) 先把默认模型恢复成直连 provider（脚本在安装目录内，卸载后就没有了）
+powershell -ExecutionPolicy Bypass -File scripts/rollback-default-model.ps1 -Profile desktop -Provider <你的直连 provider>
+
+# 2) 再卸载
+dsh plugin --profile desktop remove dsh-ustc-provider-manager
+```
+
+`-Profile` 现在是**必填**的。省略它不会「自动猜一个」，而是直接拒绝运行（exit 2）：早先的版本会改写所有声明了 `agent-default-model` 的 profile，在有多套 profile 的机器上会波及无关配置。确实要全部处理时显式传 `-AllProfiles`。
+
 ## 已知限制
+
+- **单把 Key 时熔断不会触发**：唯一的 Key 连续失败后会先被 strike 冷却 60 秒，后续请求在准入处就返回「冷却中」，走不到全局熔断计数。保护由单 Key 冷却承担，不是熔断。多把 Key 时熔断按设计工作。
+- **无 webServer 的环境（headless CLI）不会激活**：插件声明依赖 `webServer`，该服务不存在时会一直等待，进程挂起。桌面版不受影响。
+- 空闲的 Key 在卡片上保持主题色，不是固定的灰色。
 
 这些是**已知且接受**的边界，不是待修的 bug。超出它们的问题不在本插件的支持范围内：
 

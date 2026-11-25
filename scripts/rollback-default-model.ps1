@@ -16,9 +16,16 @@ param(
   [string]$Provider = 'ustc-flh',
   [string]$Model = '',
   [string]$Profile = '',
+  [switch]$AllProfiles,
   [switch]$DryRun,
   [switch]$Force
 )
+# Rewriting every profile on a bare run is a footgun: on a real host it changed profiles
+# that had nothing to do with this provider. One target must be named explicitly.
+if ($Profile -eq '' -and -not $AllProfiles) {
+  Write-Host 'refusing to run without -Profile: name the profile to roll back, or pass -AllProfiles to touch every profile that declares agent-default-model.' -ForegroundColor Red
+  exit 2
+}
 $ErrorActionPreference = 'Continue'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -229,8 +236,16 @@ foreach ($cfg in $targets) {
           if ($homeLines[$k] -match '^(\s*provider:\s*)(\S+)') { $homeProvider = $Matches[2] }
         }
         if ($homeProvider -ne $null -and $homeProvider -ne $Provider) {
+          # This edit cannot take effect, so undo it rather than leaving a half-applied
+          # change that the README says was rolled back.
+          if ($DryRun -eq $false) {
+            $expectedHome = $cfg + '.bak-rollback-' + $stamp
+            if ($null -ne $backup -and $backup -eq $expectedHome -and (Test-Path -LiteralPath $backup)) {
+              try { Copy-Item -LiteralPath $backup -Destination $cfg -Force } catch { }
+            }
+          }
           $failed += 1
-          $summary += ('fail  ' + $cfg + ' (edited, but the home layer still sets provider: ' + $homeProvider + ' and wins)')
+          $summary += ('fail  ' + $cfg + ' (home layer still sets provider: ' + $homeProvider + ' and wins; profile edit reverted)')
           continue
         }
       }

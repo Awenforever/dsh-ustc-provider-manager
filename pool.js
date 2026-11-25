@@ -34,6 +34,24 @@ export const DEFAULT_LIMITS = {
   /** A budget observation older than this is treated as unknown, not as zero usage. */
   budgetFreshMs: 120_000,
 }
+/**
+ * Milliseconds left on a key's rest, or 0 when it is over.
+ *
+ * A rest is stored as an absolute instant, so a backwards clock makes it look arbitrarily
+ * far away. Comparing against the moment it began detects that: if "now" is before that,
+ * the clock moved and the rest is over. A rest beyond any sane window is an artifact too.
+ */
+export function cooldownRemaining(key, now) {
+  if (key === null || key === undefined || key.cooldownUntil === null) return 0
+  if (!Number.isFinite(key.cooldownUntil)) return 0
+  const setAt = Number.isFinite(key.cooldownSetAt) ? key.cooldownSetAt : null
+  if (setAt !== null && now < setAt) return 0
+  const remaining = key.cooldownUntil - now
+  if (!(remaining > 0)) return 0
+  if (remaining > 6 * 3600_000) return 0
+  return remaining
+}
+
 
 /**
  * Hard blocks are facts the pool may not override: the key cannot serve a request
@@ -47,12 +65,7 @@ export function hardBlock(key, limits, now) {
   // Compare against the moment it was set: if "now" is before that, the clock moved and
   // the rest is over. A rest longer than any sane window is also a clock artifact — but
   // it must only stop the cooling check, not the busy/rpm checks below.
-  if (key.cooldownUntil !== null) {
-    const setAt = Number.isFinite(key.cooldownSetAt) ? key.cooldownSetAt : null
-    const rolledBack = setAt !== null && now < setAt
-    const absurd = key.cooldownUntil - now > 6 * 3600_000
-    if (!rolledBack && !absurd && now < key.cooldownUntil) return 'cooling'
-  }
+  if (cooldownRemaining(key, now) > 0) return 'cooling'
   if (key.inflight >= (key.concurrency ?? limits.concurrency)) return 'busy'
   // A clock rollback leaves timestamps in the future; they must not keep the key
   // rate-limited until the clock catches up. The rule lives in recentHits().
@@ -660,7 +673,10 @@ export class KeyPool {
     if (key === undefined) return
     const until = now + cooldownMs
     // A 429 must not shorten a longer rest that a strike already earned.
-    if (!(Number.isFinite(key.cooldownUntil) && key.cooldownUntil > until)) {
+    // A rolled-back clock leaves the old instant in the future; a fresh rest must replace
+    // it instead of being skipped for being "shorter".
+    const rolledBack = Number.isFinite(key.cooldownSetAt) && now < key.cooldownSetAt
+    if (rolledBack || !(Number.isFinite(key.cooldownUntil) && key.cooldownUntil > until)) {
       key.cooldownUntil = until
       key.cooldownSetAt = now
     }
