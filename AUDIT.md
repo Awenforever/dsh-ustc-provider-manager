@@ -1326,4 +1326,13 @@ warning: the payload wrote no marker within 180 s
 处置：本轮审计改为**本地隔离长跑**（临时 `DSH_HOME` + `dsh web` + mock upstream），真机部分标注「未核实」。
 未重启 VM：重启会连带重启 DSH 并丢失长跑基线，需单独决策。
 
+**05:27 起 SSH 自行恢复**（guest 未重启，`LastBootUpTime` 仍是 11/21 15:52）。恢复后清理发现：
+- VM 上有 3 个残留 DSH 主进程，其中 2 个是审计用 `--remote-debugging-port=9222` 启动的调试实例；
+- `DSH-P0-Launch` 的 `launch-test.ps1` 曾被改成带 `--remote-debugging-port=9222` 与 `LB_PROBE` 环境变量，已改回干净启动（`Start-Process $exe`）；
+- 干净重启后桌面实例有 5 个进程但**不监听任何 TCP 端口**（此前各轮的 `port=` 实际来自 `dsh web`/测试实例，不是桌面实例）。
+
+因此真机桌面形态的 HTTP 验收仍不可用；审计改用自建隔离实例做长跑，真机部分仍标「未核实」。
+
+**运维教训**：测试机上由审计启动的调试实例会残留并占用端口；`launch-test.ps1` 属于共享夹具，被审计改写后必须复原。
+
 教训：`Test-NetConnection -Port` 在服务假死时会返回 True（TCP 握手由内核队列应答），判断 guest 是否可用必须用真实 connect 或应用层握手（SSH banner）。
