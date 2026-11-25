@@ -1586,3 +1586,25 @@ test('adoption is skipped while the credential store is still coming up', async 
   const kinds = (captured.body.log || []).map((entry) => entry.kind)
   assert.ok(kinds.includes('orphans-skipped'), 'the skip must be visible in the log: ' + kinds.join(','))
 })
+
+test('a dispose during the withdrawal window cancels the registration', async (t) => {
+  const { apply } = await import('../index.js')
+  // A config edit disposes the old instance. If the pending registration still lands,
+  // the next apply() hits DUPLICATE_ADAPTER and the plugin is dead until a restart.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-lb': { displayName: 'lb', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_POOL_LB_API_KEY' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_POOL_LB_API_KEY', 'sk-lb')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  // Slow the withdrawal so dispose lands inside its window.
+  const realEdit = ctx.configEditor.edit
+  ctx.configEditor.edit = async (...args) => { await new Promise((r) => setTimeout(r, 120)); return realEdit(...args) }
+  const mark = ctx.effectMark()
+  apply(ctx, { keys: [{ id: 'lb', label: 'lb', credential: 'USTC_POOL_LB_API_KEY' }], managed: true })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  ctx.disposeFrom(mark)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  assert.equal(ctx.adapters.get('ustc-lb'), undefined,
+    'a disposed instance must not leave its adapter registered')
+})
