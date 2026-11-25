@@ -1514,3 +1514,75 @@ test('a withdrawal failure does not leave us registered', async (t) => {
   const providers = (piAi.override && piAi.override.providers) || {}
   assert.ok(providers['ustc-lb'], 'the row must be left untouched when it cannot be removed')
 })
+
+test('the budget poll falls through to the next origin', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-ff': { displayName: 'ff', baseURL: 'https://ff.test/', apiKeyEnv: 'USTC_FF_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_FF_API_KEY', 'sk-ff')
+  const realFetch = globalThis.fetch
+  const tried = []
+  globalThis.fetch = async (url, init) => {
+    const target = String(url)
+    if (target.includes('/dsh-ustc-quota/snapshot')) {
+      tried.push(target)
+      // The loopback candidate cannot be reached (a LAN-bound host has no loopback
+      // listener); only the bind origin answers.
+      if (target.includes('127.0.0.1') || target.includes('[::1]')) throw new Error('ECONNREFUSED')
+      return new Response(JSON.stringify({ keys: [{
+        provider: 'ustc-ff', ok: true,
+        windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }],
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'ff', label: 'ff', credential: 'USTC_FF_API_KEY' }], managed: true })
+    for (let i = 0; i < 30; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      await ctx.__refreshBudgetsForTest()
+      const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+      const seen = { body: null }
+      await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+        { writeHead() {}, end(text) { seen.body = JSON.parse(text) }, on() {} })
+      if (seen.body.budgetPoll && seen.body.budgetPoll.ok === true) break
+    }
+    assert.ok(tried.length >= 2, 'the poller must try more than one origin, got ' + tried.length)
+    assert.ok(tried.some((u) => u.includes('192.168.231.1')),
+      'the bind origin must be a candidate: ' + tried.join(', '))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('adoption is skipped while the credential store is still coming up', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  // A real cold start publishes `credentials` seconds after plugin apply. Treating an
+  // unverifiable ref as configured would grant this pool overwrite rights over a
+  // credential it never wrote.
+  ctx.credentials = undefined
+  const realGet = ctx.get
+  ctx.get = (name) => (name === 'credentials' ? undefined : realGet(name))
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: { pendingRefs: ['USTC_POOL_LATE_API_KEY'] } } } }
+  apply(ctx, { keys: [], managed: true })
+  const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  const captured = { body: null }
+  // waitForService gives up after 8s; the skip must be recorded by then.
+  for (let i = 0; i < 400; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    const seen = (captured.body.log || []).map((entry) => entry.kind)
+    if (seen.includes('orphans-skipped')) break
+  }
+  assert.deepEqual(captured.body.orphans, [],
+    'an unverifiable ref must not be adopted: ' + JSON.stringify(captured.body.orphans))
+  const kinds = (captured.body.log || []).map((entry) => entry.kind)
+  assert.ok(kinds.includes('orphans-skipped'), 'the skip must be visible in the log: ' + kinds.join(','))
+})
