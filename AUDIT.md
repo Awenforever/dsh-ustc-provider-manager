@@ -1356,3 +1356,21 @@ warning: the payload wrote no marker within 180 s
 **真机部分未核实**（VM guest 服务面卡死，非插件缺陷）。
 
 **第三十一轮判定：0 个高危（两份审计一致）-> 连续无高危 2/3**
+
+### 第三十二轮 audit32-race / audit32-residue（我判 1 高危）v0.4.106
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **`/key` 的 POST/DELETE 不在 `withWriteLock` 内**：两个并发写各持「写时快照」，晚到的用旧快照调 `pool.configure()` 覆盖新状态。实测 2/2 轮复现 `disk=k1 enabled / pool=k1 disabled`，12s 不写不复原 | **高** | 修 | 两分支统一进 `withWriteLock`，抽出 `handleOneKeyWrite`；用例断言「配置写入不得重叠」（peak concurrency == 1），去掉锁即红（152→153） |
+| 卸载后凭据与 provider 行残留：`plugin remove` 后 `.credentials.yaml` 仍留 3 条明文 key，`cordis.patch.yml` 仍留 provider 行与插件 keys，重装继承停用状态 | 中高 | 待办 | 需产品决策（卸载是否删凭据）+ README 卸载章节 |
+| 残留凭据永久占用标签：同名 label 再加报 `credential-name-in-use`，但 `orphans=[]`，界面无清理入口 | 中 | 待办 | orphanRefs 只来自本 profile `pendingRefs` |
+| quota 侧「号池缺失」不可辨：404/超时一律吞成 `[]`，快照 `source:"none"` 无 warnings | 低 | 待办 | 区分 404 与超时 |
+| `/reset` 不 bump `probeGeneration`，晚到旧探针可清掉下一探针租约 | 低（风险，未端到端复现） | 待办 | 比较 token+generation |
+
+**裁决分歧记录**：audit32-race 自评「0 高危 → 3/3」，理由是「被卡的 key 停用后请求仍走其余 key」。我判为高危，依据第 26 轮定下的判据：**存在能让全部请求失败的路径即为高危**——若被卡的是最后一把可用 key，结果就是全池 `NO_KEY`；且磁盘与运行时永久分歧、不自愈。按停止规则，本计数归零。
+
+并发实测（其余 6 项全过）：并发新增/停用/删除后磁盘与内存一致（20 轮×3 并发 0 分歧）；在飞请求时删/停目标 key → 12/12 完成、inflight 归零、无 ack 后派发；并发 selftest 触发同一次迁移 → 8/8 成功、migration 自洽。
+
+**残留实测**：热卸载 ≤2s 生效（`/state` 404、插件目录与 bundles 清空）；卸载中在飞请求仍正常完成（5.14s，无 abort）；冷启动带残留 patch 条目仍能起（仅打印 not found）；两仓跨版本混装（0.4.90+1.3.32、0.4.105+1.3.17）均可用。
+
+**第三十二轮判定：1 个高危 -> 连续无高危 0/3**

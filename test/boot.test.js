@@ -1971,3 +1971,44 @@ test('the published /state carries what the panel and quota card read', async (t
   assert.equal(typeof key.windows, 'object', 'the card reads windows as an object')
   assert.notEqual(key.windows, null, 'the card reads windows as an object')
 })
+
+test('key writes never edit the config concurrently', async (t) => {
+  // /key POST used to run outside the write lock, so two toggles could interleave their
+  // config edits and the later apply could carry the earlier snapshot. The observable
+  // invariant is simpler than a race window: edits must never overlap.
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  // persistKeys needs this row; without it every write silently returns no-config-editor.
+  ctx.fiber = { entry: { options: { name: 'dsh-ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_S1_API_KEY', 'sk-1')
+  apply(ctx, { keys: [{ id: 's1', label: 's1', credential: 'USTC_S1_API_KEY', enabled: true }], managed: true })
+  const editor = ctx.get('configEditor')
+  let active = 0
+  let peak = 0
+  const realEdit = editor.edit
+  editor.edit = async (entry, change) => {
+    active += 1
+    peak = Math.max(peak, active)
+    try {
+      // Hold the edit open so an unlocked pair would overlap.
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      return await realEdit.call(editor, entry, change)
+    } finally { active -= 1 }
+  }
+  const keyRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/key')
+  assert.ok(keyRoute, 'the /key route must exist')
+  const call = (enabled) => new Promise((resolve) => {
+    const chunks = []
+    keyRoute.handler(
+      { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/key?id=s1',
+        headers: { host: '127.0.0.1:1', 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+        socket: { remoteAddress: '127.0.0.1' },
+        on(event, handler) { if (event === 'data') handler(Buffer.from(JSON.stringify({ enabled }))); if (event === 'end') handler() } },
+      { writeHead() {}, write(chunk) { chunks.push(String(chunk)) }, end(chunk) { if (chunk) chunks.push(String(chunk)); resolve(chunks.join('')) }, on() {} },
+    )
+  })
+  await Promise.all([call(false), call(true), call(false)])
+  assert.equal(peak, 1, 'two config edits ran at the same time (peak concurrency ' + peak + ')')
+})

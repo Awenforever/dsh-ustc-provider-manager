@@ -2512,17 +2512,9 @@ async function syncProviderRow(action) {
     }
   }
 
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
-    path: ROUTE + '/key',
-    handler: async (request, response) => {
-      if (debugDenied(request, response)) return
-      const url = new URL(request.url, 'http://localhost')
-      const id = url.searchParams.get('id')
-      if (id === null) { json(response, { ok: false, reason: 'id-required' }); return }
-      if (request.method === 'DELETE') {
-        const writeReason = guardRequest(request, { write: true })
-        if (writeReason !== null) { rejectGuard(response, writeReason); return }
+  /** One key toggle or removal. Runs inside withWriteLock so it cannot interleave. */
+  async function handleOneKeyWrite(request, response, id) {
+    if (request.method === 'DELETE') {
         const removed = currentKeys().find((key) => key.id === id)
         if (removed === undefined) { json(response, { ok: false, reason: 'unknown-id' }); return }
         const saved = await persistKeys((base) => base.filter((key) => key.id !== id))
@@ -2554,8 +2546,6 @@ async function syncProviderRow(action) {
         return
       }
       if (request.method === 'POST') {
-        const writeReason = guardRequest(request, { write: true })
-        if (writeReason !== null) { rejectGuard(response, writeReason); return }
         const body = await readBody(request)
         if (body !== null && body.__tooLarge === true) { json(response, { ok: false, reason: 'body-too-large' }, 413); return }
         if (body === null || typeof body.enabled !== 'boolean') {
@@ -2573,7 +2563,28 @@ async function syncProviderRow(action) {
         return
       }
       response.writeHead(405); response.end()
+  }
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/key',
+    handler: async (request, response) => {
+      if (debugDenied(request, response)) return
+      const url = new URL(request.url, 'http://localhost')
+      const id = url.searchParams.get('id')
+      if (id === null) { json(response, { ok: false, reason: 'id-required' }); return }
+      if (request.method === 'GET') {
+        response.writeHead(405); response.end()
+        return
+      }
+      const writeReason = guardRequest(request, { write: true })
+      if (writeReason !== null) { rejectGuard(response, writeReason); return }
+      // Both branches below rewrite the key list, so they take the same lock as /keys.
+      // Without it a slow earlier write applied its stale snapshot over a newer toggle and
+      // the pool kept a key disabled that the config had already enabled.
+      return withWriteLock(() => handleOneKeyWrite(request, response, id))
     },
+
   }), 'dsh-ustc-provider-manager: key route')
 
   ctx.effect(() => ctx.webServer.register({
