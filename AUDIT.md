@@ -1151,3 +1151,13 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 - `selftest 0/6` **不是插件缺陷**：上游网关返回 `litellm.BadGatewayError: OpenAIException - Error code: 502`，三把 key 同一报错。`/key/info` 端点正常（quota 三窗到账），只有模型调用 502。
 - 这期间号池行为**正确**：重试、跨 key 切换、连续 6 次失败后熔断（`failures=6`），`/reset` 后恢复 `pass`。熔断在真实上游故障下按设计工作。
 - 待上游恢复后需补跑 `selftest` 与工具调用验证。
+
+### 第二十七轮（守卫固化）v0.4.96 / 额度卡 1.3.24
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **三次同型错误（模块级函数读闭包变量）没有守卫**：`poolKeySource`（第 14 轮）、`monoNow`（第 26 轮）、`settings`（第 26 轮），每次都是部署后暴露 | 中（工程） | 修 | 新增 `test/scope.test.js`：按**大括号深度**判定模块级函数，收集 `apply`/`createReader` 顶层声明的名字，任何模块级函数引用它们即失败。两个插件各一份 |
+
+守卫验证：把 `note(...)` 注入 `rowConfig`（模块级）→ 红；把 `settings` 从 `buildTokenworksSnapshot` 参数里去回闭包 → 红。号池 149/149、额度卡 39/39。
+
+过程中我自己踩了三个坑并修正：按缩进判「模块级」误判（改用 brace depth）、去注释正则缺 `m` 标志、函数自身参数未计入「自有名字」。
