@@ -17,7 +17,7 @@ test('the version is identical in package.json, version.js and the web client', 
 
 test('the tarball ships everything the README tells the user to run', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', here), 'utf8'))
-  for (const required of ['index.js', 'pool.js', 'upstream.js', 'client.js', 'version.js', 'cordis.patch.yml', 'README.md', 'LICENSE', 'scripts']) {
+  for (const required of ['index.js', 'pool.js', 'upstream.js', 'client.js', 'version.js', 'cordis.patch.yml', 'README.md', 'LICENSE', 'scripts/rollback-default-model.ps1']) {
     assert.ok(pkg.files.includes(required), 'files is missing ' + required)
   }
   assert.ok(!pkg.files.some((entry) => entry === 'test' || entry.endsWith('.tgz')))
