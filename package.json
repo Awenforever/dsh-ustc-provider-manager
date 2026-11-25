@@ -28,7 +28,7 @@
     "docs-matrix.md",
     "README.md",
     "LICENSE",
-    "scripts",
+    "scripts/rollback-default-model.ps1",
     "version.js"
   ],
   "keywords": [

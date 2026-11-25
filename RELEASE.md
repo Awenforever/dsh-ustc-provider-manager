@@ -1,5 +1,15 @@
 # Release checklist
 
+## 自动门（先跑这个）
+
+```
+node scripts/preflight-release.mjs
+```
+
+它会检查：三处版本号一致、README 不 pin 旧版本、包里含必需文件、包里不含测试。任一不满足即 exit 1。
+
+# Release checklist
+
 Run in this order; every line must be re-verified, not assumed.
 
 1. `node --test --test-force-exit test/*.test.js` — expect 83 pass, 0 fail.

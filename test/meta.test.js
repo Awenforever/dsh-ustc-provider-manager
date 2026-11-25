@@ -22,3 +22,14 @@ test('the tarball ships everything the README tells the user to run', () => {
   }
   assert.ok(!pkg.files.some((entry) => entry === 'test' || entry.endsWith('.tgz')))
 })
+
+test('the release package is complete and the versions agree', async () => {
+  // The version story has drifted twice and shipped install docs pointing at an older
+  // build. This runs the same preflight a human would run before tagging.
+  const { execFileSync } = await import('node:child_process')
+  const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+  const out = execFileSync(process.execPath, ['scripts/preflight-release.mjs'], { cwd: root, encoding: 'utf8' })
+  const report = JSON.parse(out)
+  assert.equal(report.version, JSON.parse((await import('node:fs')).readFileSync(root + 'package.json', 'utf8')).version)
+  assert.ok(report.files.includes('index.js'))
+})

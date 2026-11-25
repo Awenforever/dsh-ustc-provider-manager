@@ -1239,3 +1239,11 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 干净 profile 全链路已跑通：`plugin add`×2 exit 0 → `dsh web` 起 57028 → `/state.version` 与 `snapshot.pluginVersion` 正确 → `POST /keys` 200 且 provider 行含 models → selftest 派发到新 key → DELETE 200 且 provider 行/orphans 清空 → 回滚 exit 0 → remove×2 exit 0。回滚退出码 2/6/0 与「未声明不改文件」成立。
 
 **第二十八轮判定：2 个高危（相邻行为 + 发布文档）-> 连续无高危 0/3**
+
+### 第二十九轮：发布门脚本化（0.4.100 / 1.3.28）
+
+- 新增 `scripts/preflight-release.mjs`（两仓各一份），一次检查：三处版本一致、README 不 pin 旧版本、包内含必需文件、包内不含测试。任一不满足 exit 1。
+- 已接入测试套件，作为硬门（`the release package is complete and the versions agree`）。
+- 修掉包内容问题：pool 的 `files` 曾含整个 `scripts/` 目录（会把开发脚本打进包），改为只列 `scripts/rollback-default-model.ps1`；两仓加 `.npmignore` 排除 `test/` 与 preflight。
+- 最终包内容：pool **12 文件**、quota **11 文件**，均不含 test/ 与 preflight。
+- RELEASE.md 增加「自动门」章节，指向该脚本。
