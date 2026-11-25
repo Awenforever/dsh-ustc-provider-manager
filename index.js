@@ -7,7 +7,7 @@
  * Keys never leave this process: the client half only sees pool state.
  */
 
-import { KeyPool, eligibility as poolEligibility } from './pool.js'
+import { KeyPool, eligibility as poolEligibility, recentHits } from './pool.js'
 import { buildBody, postStream, translateChunk, UpstreamError } from './upstream.js'
 import { VERSION } from './version.js'
 
@@ -438,9 +438,9 @@ export function apply(ctx, config = {}) {
   let ticketSeq = 0
 
   /** Recent requests for one key: a timestamp in the future (clock rollback) is not one. */
+  // Single implementation lives in pool.js: the rule drifted twice while it was copied.
   function recentHitsOf(key, now) {
-    if (!Array.isArray(key.rpmHits)) return 0
-    return key.rpmHits.filter((at) => at <= now && now - at < pool.limits.rpmWindowMs).length
+    return recentHits(key, now, pool.limits.rpmWindowMs)
   }
 
   function soonestRecoveryMs(now) {
@@ -1067,6 +1067,67 @@ export function apply(ctx, config = {}) {
  * withdrawal. Otherwise `row` is the exact object to write, so the caller can compare
  * it with what is already stored and skip the write entirely.
  */
+/** Provider ids this plugin must never see in the profile (they collide with ours). */
+const RESERVED_PROVIDER_IDS = new Set([PROVIDER, 'ustc-llm'])
+
+/**
+ * Withdraw provider rows an older version wrote for a reserved id.
+ *
+ * The host registers adapter groups all-or-nothing: if `ustc-lb` is present, registering
+ * our own adapter throws DUPLICATE_ADAPTER and the whole apply() dies. That is an upgrade
+ * hazard, so this runs BEFORE registration and its result is awaited.
+ */
+/** Synchronously list reserved provider rows this plugin wrote. */
+function reservedRowsPresent() {
+  const editor = ctx.get('configEditor')
+  if (!editor || typeof editor.configuration !== 'function') return []
+  let rows = []
+  try { rows = editor.configuration() } catch { return [] }
+  const target = (Array.isArray(rows) ? rows : []).find((row) => {
+    const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+    return name === PI_AI_PLUGIN
+  }) ?? null
+  if (target === null) return []
+  const composed = target.entry && target.entry.options ? target.entry.options.config : null
+  const providers = composed && typeof composed === 'object' && composed.providers && typeof composed.providers === 'object'
+    ? composed.providers
+    : (target.override && target.override.providers) || {}
+  return Object.keys(providers).filter((id) => {
+    if (!RESERVED_PROVIDER_IDS.has(id)) return false
+    const ref = providers[id] && providers[id].apiKeyEnv
+    return typeof ref === 'string' && ref.startsWith(POOL_REF_PREFIX)
+  })
+}
+
+async function withdrawReservedRows() {
+  const editor = ctx.get('configEditor')
+  if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') {
+    return { ok: false, reason: 'no-config-editor', pending: [] }
+  }
+  let rows = []
+  try { rows = editor.configuration() } catch { rows = [] }
+  const target = (Array.isArray(rows) ? rows : []).find((row) => {
+    const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+    return name === PI_AI_PLUGIN
+  }) ?? null
+  const composed = target && target.entry && target.entry.options && target.entry.options.config
+  const providers = composed && typeof composed === 'object' && composed.providers && typeof composed.providers === 'object'
+    ? composed.providers
+    : (target && target.override && target.override.providers) || {}
+  const stale = Object.keys(providers).filter((id) => RESERVED_PROVIDER_IDS.has(id))
+  const pending = []
+  for (const id of stale) {
+    const existing = providers[id]
+    const ref = existing && typeof existing.apiKeyEnv === 'string' ? existing.apiKeyEnv : null
+    // Only rows this plugin wrote: they carry a pool credential ref.
+    if (ref === null || !ref.startsWith(POOL_REF_PREFIX)) continue
+    const keyId = id.replace(/^ustc-/, '')
+    const result = await syncProviderRow({ id: keyId, label: id, ref, remove: true })
+    if (result.ok === true) note({ kind: 'reserved-row-removed', id })
+    else pending.push({ id, reason: result.reason })
+  }
+  return { ok: pending.length === 0, pending }
+}
 function desiredProviderRow(existing, action) {
   if (action.remove === true) {
     const poolOwned = existing && typeof existing.apiKeyEnv === 'string'
@@ -1331,19 +1392,6 @@ async function syncProviderRow(action) {
         if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
       } catch { /* adoption is best effort */ }
     })()
-    // An older version advertised a provider row for a key whose id collides with our own
-    // adapter id or with a TokenWorks row. Skipping new writes leaves those stale rows in
-    // place, and a collision makes the host reject the whole registration group.
-    void (async () => {
-      for (const reservedId of ['lb', 'llm']) {
-        const rows = pool.keys.filter((key) => key.id === reservedId && typeof key.credential === 'string')
-        for (const key of rows) {
-          const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential, remove: true })
-          if (result.ok && result.unchanged !== true) note({ kind: 'reserved-row-removed', id: key.id })
-        }
-      }
-    })()
-
     // Backfill: keys added before the pool started advertising them still have no quota
     // data. Reconcile once per apply so an upgrade fixes them without user action.
     if (keys.length > 0) {
@@ -1359,6 +1407,26 @@ async function syncProviderRow(action) {
       })().catch(() => { /* advertising is best-effort */ })
     }
 
+    // The host rejects a duplicate provider id for the WHOLE group, so a stale row must be
+    // gone before registration. This is the upgrade path from <=0.4.66: withdrawing after
+    // registering leaves the plugin dead until the next restart, because apply() throws.
+    const stale = reservedRowsPresent()
+    if (stale.length > 0) {
+      let registration = null
+      void (async () => {
+        const result = await withdrawReservedRows()
+        if (!result.ok) note({ kind: 'reserved-row-remove-failed', pending: result.pending })
+        try {
+          registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+          note({ kind: 'registered', provider: PROVIDER, keys: keys.length, afterWithdraw: true })
+        } catch (error) {
+          note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
+        }
+      })().catch(() => { /* logged above */ })
+      return () => {
+        try { registration?.replace?.([]) } catch {}
+      }
+    }
     const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
     note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
     return () => {

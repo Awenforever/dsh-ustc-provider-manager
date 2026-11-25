@@ -1358,3 +1358,26 @@ test('a key cannot take a reserved id', async (t) => {
   assert.equal((await post('lb')).reason, 'reserved-key-id')
   assert.equal((await post('alice')).ok, true, 'a normal name still works')
 })
+
+test('a stale reserved provider row is withdrawn before registration', async (t) => {
+  const { apply } = await import('../index.js')
+  // An older version wrote this row for a key called 'lb'. The host rejects a duplicate
+  // provider id for the whole group, so apply() must clear it before registering or the
+  // plugin comes up dead and stays dead until the next restart.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-lb': { displayName: 'lb', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_POOL_LB_API_KEY' },
+    } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_POOL_LB_API_KEY', 'sk-lb')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [{ id: 'lb', label: 'lb', credential: 'USTC_POOL_LB_API_KEY' }], managed: true })
+  // Registration is deferred until the collision is gone.
+  for (let i = 0; i < 40 && ctx.adapters.get('ustc-lb') === undefined; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(ctx.adapters.get('ustc-lb'), 'the adapter must still register after the withdrawal')
+  const providers = (piAi.override && piAi.override.providers) || {}
+  assert.equal(providers['ustc-lb'], undefined, 'the stale row must be gone: ' + JSON.stringify(Object.keys(providers)))
+})

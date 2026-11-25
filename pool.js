@@ -48,9 +48,8 @@ export function hardBlock(key, limits, now) {
   if (key.cooldownUntil !== null && now < key.cooldownUntil) return 'cooling'
   if (key.inflight >= (key.concurrency ?? limits.concurrency)) return 'busy'
   // A clock rollback leaves timestamps in the future; they must not keep the key
-  // rate-limited until the clock catches up.
-  const recent = key.rpmHits.filter((at) => at <= now && now - at < limits.rpmWindowMs)
-  if (recent.length >= (key.rpm ?? limits.rpm)) return 'rpm'
+  // rate-limited until the clock catches up. The rule lives in recentHits().
+  if (recentHits(key, now, limits.rpmWindowMs) >= (key.rpm ?? limits.rpm)) return 'rpm'
   return null
 }
 
@@ -130,6 +129,18 @@ export function budgetFreshness(key, limits, now) {
 /** Unchanged public predicate: a key that is "fine to use", ignoring the fallback tier. */
 export function eligibility(key, limits, now) {
   return hardBlock(key, limits, now) ?? softBlock(key, limits, now)
+}
+
+/**
+ * Recent request timestamps for one key.
+ *
+ * A timestamp in the future (clock rollback) is NOT a recent request: counting it would
+ * make the key look rate-limited until the wall clock catches up. This rule drifted
+ * twice while it was copied into three places, so it lives here and is imported.
+ */
+export function recentHits(key, now, windowMs) {
+  if (!Array.isArray(key.rpmHits)) return 0
+  return key.rpmHits.filter((at) => at <= now && now - at < windowMs).length
 }
 
 /** Absolute remaining budget, used to rank keys once every key is past the wall. */

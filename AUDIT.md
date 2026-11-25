@@ -697,3 +697,13 @@ VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 | 超时降级形状缺 `generatedAt`/`defaultProvider` | 低 | 修 | 同上继承 |
 
 单测 118 -> **120**。审计实测：原生行只含自身时 4 行池 key 全在；挂起 5s/30s/永不返回 → 5.0/8.0/8.0s 返回且 inFlight 已清；A 封禁+A 行失败+B 成功 → A 仍封；zh/en 并发 5s 互不阻塞。
+
+### 第十七轮 r17-hostai（无高危，1 中高）v0.4.68
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **升级后首次启动整体失败**：撤残留是 `void(async…)`，`registerAdapter` 先同步执行 → `DUPLICATE_ADAPTER`，apply 抛错，无路由无 adapter，撤回却在后台完成 | 中高 | 修 | 注册前**同步探测**并用 `await` 撤掉；撤不掉则记 `reserved-row-remove-failed` 而非静默；用例「预置 ustc-lb 行 → adapter 仍注册且行已消失」，不延迟注册即红 |
+| 撤回失败全静默、只扫 `pool.keys`（孤儿行永不撤） | 中 | 修 | 改为扫描 profile 的 providers，按保留 id 匹配；失败入日志 |
+| 「三处统一 recentHitsOf」不成立：hardBlock 仍是原始内联过滤（原文 1 处而非 0） | 低 | 修 | `recentHits` 移入 pool.js 导出，hardBlock 与 index 均调用；grep 原始实现现为 1（helper 自身） |
+
+单测 120 -> **122**。审计确认：`setBlocked` 对象映射无外部 Set 依赖；额度卡 1.3.9 合并满足 refreshBudgets 逐字段期望；`withTimeout` 定时器 unref 且不阻止退出。
