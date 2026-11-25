@@ -729,3 +729,37 @@ VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 | **0.4.69 的 origin 缓存回归**：首次成功后 `quotaOriginOk` 变字符串，`for...of` 逐字符迭代 → 之后每次轮询 fetch `h/plugins/...` → `budgetPoll.ok=false keys=0`，墙/迁移/降级全失效（VM 实测复现） | **高（我自己引入）** | 修 | 迭代前强制数组；用例断言「连续多次轮询都到达 quota 路由且 budgetPoll.ok=true」，构造回字符串迭代即红 |
 
 单测 124 -> **125**。VM 实测：0.4.69 部署后 `budget_ok=False budget_keys=0`，定位为该回归。
+
+## 验收边界（2026-11-25 用户确认）
+
+用户原话：「我们不要求产品完美无缺，更别说穷举各种下游设备的问题，而是在已知边界内无高危即可。」
+
+因此停止条件改为：**在下列边界内，连续三轮审计无「高危」**。边界之外的问题照样记录，但不阻断发布，
+而是进 README 的「已知限制」或 AUDIT 的待办，并在发布说明里如实写出。
+
+### 在边界内（必须无高危）
+
+| 维 | 取值 |
+|---|---|
+| 宿主 | DSH 桌面版 0.2.x，profile `desktop`，Windows x64 |
+| 绑定 | loopback（默认）/ LAN-tailnet（README 的远程访问用法） |
+| 额度源 | 无 tokenworks / 有 tokenworks / tokenworks 挂起或抛错 |
+| 存量 | 干净 profile / 旧版残留 `ustc-lb`·`ustc-llm` 行 / 旧版残留 pendingRefs |
+| 时钟 | 正常 / 回拨 1s / 回拨 600s |
+| 后端 | 健康 / quota 500 / quota 慢（>25s）/ quota 返回畸形 |
+| 凭据 | 共享 `$DSH_HOME` 凭据库、标准 `credentials.resolve/set/unset/describe` |
+| 网络 | 单机直连上游；上游 `api.llm.ustc.edu.cn` 正常 TLS |
+
+### 在边界外（记录，不阻断）
+
+- 其它操作系统、其它 DSH 大版本、非桌面形态（纯 Web/CLI）。
+- 第三方反代/网关改写响应、企业 MITM、非标准 TLS。
+- 未在 README 声明的配置方式（手改 home 层覆盖、自造 provider 行复用池 ref）。
+- 恶意本机用户（能读写 `$DSH_HOME` 的攻击者）——本就拥有等价权限。
+- 平台侧的配额策略变化、封禁算法调整。
+
+### 判定口径
+
+- 边界内：任何「高危」→ 该轮不干净，连续计数归零。
+- 边界外：记为「已知限制」，写进 README 与发布说明；不算高危，但每轮 AUDIT 里必须列出当轮新增的条目。
+- 边界本身要改，必须在 AUDIT 里写清原因与用户确认，不允许审计方自行缩边。
