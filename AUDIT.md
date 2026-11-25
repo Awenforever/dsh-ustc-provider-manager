@@ -832,3 +832,31 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 | origin 候选链零覆盖（删 getOrigin 桩、只留 loopback 仍全绿） | 中低 | 待办 | 两侧各补「首个 ECONNREFUSED→下一个」「首个 403→下一个」 |
 
 单测 128 -> **129**；额度卡 5 -> 6。审计同时确认：IPv4 LAN 绑定下两侧真 socket 互取数 200、远端 VM 仍 403（未误判他人 IP 为本地）。
+
+### 第十九轮 r19-cross（12 格无高危）
+
+**真 socket 实测（服务只监听 `100.126.54.11`）**：
+
+- 12 格 = {无,有,挂起} tokenworks × {健康,500,慢,畸形}：健康 3 格 budgetPoll ok/keys=3；500/畸形 6 格显式 `ok:false`；慢 26s>25s 显式 aborted；挂起 8s 上限后仍 ok/keys=3。无崩溃、无静默成功。
+- 两方向 URL 序列：`127.0.0.1` ECONNREFUSED → `[::1]` ECONNREFUSED → `100.126.54.11` 200（号池→额度卡与反向同序）。
+- 后端先健康后 500/畸形：`softBlocked=wall:3h` 保持，恢复后 budgetPoll 回 true —— 500 未清掉限额。
+- 远端 VM（IPv4 与 IPv6）：两侧均 403；伪造 Host `127.0.0.1`/`[::1]` 仍 403；带 adminToken 的号池管理 200。
+
+独立复现 IPv6 高危，并用真 IPv6 socket 复核 0.4.74 已修（0.4.73=403、0.4.74=200）。
+
+**矩阵补强**：A 维从「loopback / LAN-tailnet」细分为 `loopback / LAN-v4 / LAN-v6`。前两轮的高危分别落在 LAN-v4 与 LAN-v6，说明这一维必须按地址族拆开。
+
+### 第十九轮 r19-coldstart（无高危，2 中高）v0.4.75
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **撤回与回填抢同一个 `package.json.lock`**：回填先入 HMR 队列 → 撤回等锁 2s 超时 → 按新策略不注册 adapter → 旧 pi-ai `ustc-lb` 行整个会话直连上游（限流/撞墙/额度全失效，仅折叠事件里可见） | 中高 | 修 | 回填改成具名 `backfillProviderRows()`，只在 settle（撤回+注册）完成后调用；快路径同样在注册后调用 |
+| **收养未核验**：只等 configEditor，而真冷启动 credentials 晚 0.6–2.8s；`describe()` 拿不到时被当 `configured=true` | 中高 | 修 | 收养前再等 `credentials`；`describe` 非显式 `configured:true` 一律视为未核验（跳过并记 `orphans-skipped`） |
+| 撤回成功后单次 `editor.edit` 全量 reconcile 实测 4.1–5.6s，期间旧 pi-ai 行仍在服务 | 中低 | 记录为升级窗口 | 插件侧只能先撤后注册；缩短需 config-editor 支持定向写 |
+| adopt/backfill 的异步 IIFE 不随 effect 取消；热重载时两实例并发 edit → `HMR transactions cannot be nested` | 低 | 待办 | IIFE 内检查 cancelled |
+
+真 asar 实测时序：webServer/llm 0ms、configEditor 0.2–0.5ms（时移版 120–225ms）、**credentials 0.6–2.8s**、adapter 注册 51–62ms（editor 就绪）/ 4.1–5.6s（需撤回残留行）。
+
+单测 129 -> **130**。
+
+**第十九轮判定：1 个高危（IPv6，已修）-> 连续无高危 0/3**

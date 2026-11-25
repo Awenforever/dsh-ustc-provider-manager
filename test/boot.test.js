@@ -865,9 +865,13 @@ test('an existing pool key gets its provider row on restart', async (t) => {
   ctx.credentials.set('USTC_POOL_OLD_API_KEY', 'sk-old')
   // No explicit keys: discovery would not find it, so hand the pool the configured list.
   apply(ctx, { keys: [{ id: 'old', label: 'old', credential: 'USTC_POOL_OLD_API_KEY' }], managed: true })
-  // The backfill is asynchronous; give it a tick.
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || (piAi.override && piAi.override.providers) || {}
+  // The backfill runs after registration settles, so poll instead of guessing a delay.
+  let providers = {}
+  for (let i = 0; i < 60; i++) {
+    providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || (piAi.override && piAi.override.providers) || {}
+    if (providers['ustc-old']) break
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
   assert.ok(providers['ustc-old'], 'an existing pool key must be advertised on restart: ' + JSON.stringify(Object.keys(providers)))
 })
 

@@ -1292,6 +1292,29 @@ async function syncProviderRow(action) {
       orphanRefs.delete(oldest.value)
     }
   }
+  /**
+   * Advertise every pool key that has no provider row yet.
+   *
+   * This edits the same package.json the withdrawal does, and the config editor serialises
+   * writes with a 2s lock. Starting it before the withdrawal wins the queue and makes the
+   * withdrawal time out — so it runs only after registration has settled.
+   */
+  async function backfillProviderRows() {
+    const editor = await waitForService('configEditor')
+    if (editor === null) {
+      note({ kind: 'backfill-skipped', reason: 'no-config-editor' })
+      return
+    }
+    let fixed = 0
+    for (const key of pool.keys) {
+      if (typeof key.credential !== 'string' || !key.credential.startsWith(POOL_REF_PREFIX)) continue
+      const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential })
+      if (result.ok) fixed += 1
+      else note({ kind: 'provider-row-skipped', id: key.id, reason: result.reason })
+    }
+    if (fixed > 0) note({ kind: 'provider-rows-reconciled', count: fixed })
+  }
+
   /** Refs this pool tagged as "being added" but never committed to the key list. */
   function pendingRefsFrom(config) {
     const list = config && Array.isArray(config.pendingRefs) ? config.pendingRefs : []
@@ -1335,7 +1358,8 @@ async function syncProviderRow(action) {
       let configured = false
       try {
         const described = store && typeof store.describe === 'function' ? await store.describe(ref) : null
-        configured = described === null || described.configured === true
+        // "Could not ask" is not "yes": only an explicit configured:true counts.
+        configured = described !== null && described !== undefined && described.configured === true
       } catch { configured = false }
       if (!configured) {
         await persistPendingRef(ref, 'clear').catch(() => false)
@@ -1445,30 +1469,18 @@ async function syncProviderRow(action) {
           note({ kind: 'orphans-skipped', reason: 'no-config-editor' })
           return
         }
+        // The credential store can come up seconds later than the editor; without it a ref
+        // cannot be verified, and treating "unknown" as "configured" would grant this pool
+        // overwrite rights over a credential it never wrote.
+        const store = await waitForService('credentials')
+        if (store === null) {
+          note({ kind: 'orphans-skipped', reason: 'no-credentials' })
+          return
+        }
         const adopted = await adoptStrandedRefs()
         if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
       } catch { /* adoption is best effort */ }
     })()
-    // Backfill: keys added before the pool started advertising them still have no quota
-    // data. Reconcile once per apply so an upgrade fixes them without user action.
-    if (keys.length > 0) {
-      void (async () => {
-        const editor = await waitForService('configEditor')
-        if (editor === null) {
-          note({ kind: 'backfill-skipped', reason: 'no-config-editor' })
-          return
-        }
-        let fixed = 0
-        for (const key of pool.keys) {
-          if (typeof key.credential !== 'string' || !key.credential.startsWith(POOL_REF_PREFIX)) continue
-          const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential })
-          if (result.ok) fixed += 1
-          else note({ kind: 'provider-row-skipped', id: key.id, reason: result.reason })
-        }
-        if (fixed > 0) note({ kind: 'provider-rows-reconciled', count: fixed })
-      })().catch(() => { /* advertising is best-effort */ })
-    }
-
     // The host rejects a duplicate provider id for the WHOLE group, so a stale row must be
     // gone before registration. This is the upgrade path from <=0.4.66: withdrawing after
     // registering leaves the plugin dead until the next restart, because apply() throws.
@@ -1489,6 +1501,8 @@ async function syncProviderRow(action) {
       } catch (error) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
+      // Advertise keys that predate the provider rows, now that registration is done.
+      void backfillProviderRows().catch(() => { /* advertising is best-effort */ })
       return () => {
         cancelled = true
         try { registration?.replace?.([]) } catch {}
@@ -1524,6 +1538,8 @@ async function syncProviderRow(action) {
       } catch (error) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
+      // Only now: this edits the same config file the withdrawal just wrote.
+      void backfillProviderRows().catch(() => { /* advertising is best-effort */ })
     }
     void settle().catch(() => { /* logged above */ })
     return () => {
