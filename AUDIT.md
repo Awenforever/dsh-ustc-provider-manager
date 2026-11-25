@@ -1274,3 +1274,16 @@ warning: the payload wrote no marker within 180 s
 打包真实性经审计核对：真 `npm pack` 12 文件与 `--dry-run --json` 逐文件 sha256 相同，无 test/、preflight、*.tgz；README 列出的运行时文件全部在包内，import 图闭合。
 
 **第二十九轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第三十轮 audit29-closeloop 复核（1 中高，全修）v0.4.102 / 额度卡 1.3.30
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **0.4.101 的门把「包内含必需文件」降级成 files↔tarball 自洽**：从 `files` 删掉 `pool.js` 仍 exit 0（包内 11 项）。旧版硬编码的运行时模块清单在重写中丢失 | 中高 | 修 | 运行时闭包**从代码 import 图派生**（`index.js → pool/upstream/version`），逐个要求在 files 中、在磁盘上、在包里；实测删 `pool.js` → exit 1（2 条错误） |
+| 门自身：`locale/*.json` 通配符被 `continue` 跳过 → 删 `zh.json` 仍绿；quota 侧门无任何测试执行点 | 中低 | 修 | 通配符改为「必须至少匹配一个真实文件」；quota 套件新增同一门用例（43/43） |
+| `test/scope.test.js` 写死 `../ustc-quota-plugin`，改名或 CI checkout 下 3 条 ENOENT | 低 | 修 | 改用自身目录 |
+| README 称包内含 `scripts/`（实际只有 rollback 一个）；回滚用法行仍省 `-Profile` | 低 | 修 | 两处按实际改写 |
+
+闭环回归 **20/20 全符**：粘性→借用→迁移→熔断→探针→额度失败→冻结/回放/重置→回拨→封禁→停用→删除→收养→撤回→回填→授权，状态在连续操作中互不覆盖；跨 apply 的 pool/sticky/停用/熔断保持。授权 9/9。
+
+**第三十轮判定：0 个高危 -> 连续无高危 1/3**

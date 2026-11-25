@@ -36,7 +36,7 @@ If `dsh` is not on your PATH, call the CLI inside the app installation:
 
 Build the tarball yourself with `npm pack` in this directory; the archive contains
 `index.js`, `pool.js`, `upstream.js`, `client.js`, `version.js`,
-`cordis.patch.yml`, `README.md`, `LICENSE`, `docs-*.md` and `scripts/` — no tests.
+`cordis.patch.yml`, `README.md`, `LICENSE`, `docs-*.md` and `scripts/rollback-default-model.ps1` — no tests.
 After installing, open **Settings → USTC 号池**: the header shows the running version, which
 must match the tarball you installed.
 
@@ -125,7 +125,7 @@ avoids that. After installing, confirm the settings section shows the new versio
 
 ```
 cd <plugin-dir>   # the installed package, e.g. $DSH_HOME/profiles/desktop/node_modules/dsh-ustc-provider-manager
-powershell -File scripts/rollback-default-model.ps1 -Provider ustc-<key> [-DryRun] -Profile desktop
+powershell -File scripts/rollback-default-model.ps1 -Profile desktop -Provider <你的直连 provider> [-DryRun]
 ```
 
 DSH composes patches last-wins, so the script edits the **highest-precedence** occurrence:
