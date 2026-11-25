@@ -1313,3 +1313,17 @@ warning: the payload wrote no marker within 180 s
 门的门（5 份破坏包）：c0 0/0、c1–c3 双方一致 exit 1、c4（README 谎称含文件）我 0 / 审计 1 → 已修。
 
 **第三十一轮判定：0 个高危 -> 连续无高危 2/3**
+
+### 第三十一轮：VM（win11-test）guest 服务面卡死 —— 环境性阻塞
+
+时间 2026-11-26 04:20 起，测试 VM `win11-test` 的 session 0 服务面（sshd / VMware Tools / LanmanServer）整体卡住，用户会话仍存活（VMware 控制台截图显示时钟推进、DSH 窗口与额度卡可见）。
+
+宿主侧独立复核（04:52）：
+- `ssh king@100.108.63.25` → `Connection timed out during banner exchange`；
+- .NET `TcpClient` 对 192.168.231.135 的 22/445/135/3389/5985 **全部连接失败**（`Test-NetConnection` 的结果不可靠，须用真实 TCP 连接判定）；
+- `vmware-vmx` 进程存活（WS 6.4 GB），宿主空闲 3.7 GB / 32 GB。
+
+处置：本轮审计改为**本地隔离长跑**（临时 `DSH_HOME` + `dsh web` + mock upstream），真机部分标注「未核实」。
+未重启 VM：重启会连带重启 DSH 并丢失长跑基线，需单独决策。
+
+教训：`Test-NetConnection -Port` 在服务假死时会返回 True（TCP 握手由内核队列应答），判断 guest 是否可用必须用真实 connect 或应用层握手（SSH banner）。
