@@ -209,6 +209,11 @@ export function apply(ctx, config = {}) {
   if (ctx && typeof ctx === 'object' && '__exposePool' in ctx) {
     ctx.__poolForTest = pool
     ctx.__refreshBudgetsForTest = () => refreshBudgets()
+    ctx.__resetFuseForTest = () => {
+      fuse.stage = 'pass'
+      fuse.failures = 0
+      fuse.trippedAt = 0
+    }
   }
 
   // A broken adapter would otherwise take every model call down with it. After

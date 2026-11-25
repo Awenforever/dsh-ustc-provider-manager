@@ -1045,3 +1045,135 @@ test('a ref left mid-add by a crashed process is visible after restart', async (
   assert.ok(captured.body.orphans.includes('USTC_POOL_GHOST_API_KEY'),
     'a stranded credential must be visible after a restart: ' + JSON.stringify(captured.body.orphans))
 })
+
+test('a shared gateway failure does not cool every key', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-g1': { displayName: 'g1', baseURL: 'https://gw.test/', apiKeyEnv: 'USTC_G1_API_KEY' },
+      'ustc-g2': { displayName: 'g2', baseURL: 'https://gw.test/', apiKeyEnv: 'USTC_G2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_G1_API_KEY', 'sk-g1')
+  ctx.credentials.set('USTC_G2_API_KEY', 'sk-g2')
+  const realFetch = globalThis.fetch
+  // The gateway is broken for everyone: no key is to blame.
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    return new Response('upstream down', { status: 502, headers: { 'content-type': 'text/plain' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'g1', label: 'g1', credential: 'USTC_G1_API_KEY' },
+      { id: 'g2', label: 'g2', credential: 'USTC_G2_API_KEY' },
+    ], managed: true, strikeThreshold: 2 })
+    const adapter = ctx.adapters.get('ustc-lb')
+    for (let i = 0; i < 3; i++) {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'shared-' + i })) { /* drain */ } } catch { /* expected */ }
+    }
+    const pool = ctx.__poolForTest
+    const strikes = pool.keys.map((key) => key.strikes)
+    assert.deepEqual(strikes, [0, 0], 'a shared 502 must not strike individual keys, got ' + JSON.stringify(strikes))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('a single-key pool still rests a key that keeps failing', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-one': { displayName: 'one', baseURL: 'https://one.test/', apiKeyEnv: 'USTC_ONE_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_ONE_API_KEY', 'sk-one')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && (init.headers.authorization || init.headers.Authorization)) || '')
+    if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'one', label: 'one', credential: 'USTC_ONE_API_KEY' }], managed: true, strikeThreshold: 2, strikeCooldownMs: 60_000 })
+    // A previous test may have tripped the shared fuse for this base URL; dispatch would
+    // then never reach the key and the strike counter stays at zero.
+    ctx.__resetFuseForTest()
+    const adapter = ctx.adapters.get('ustc-lb')
+    for (let i = 0; i < 3; i++) {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'solo-' + i })) { /* drain */ } } catch { /* expected */ }
+    }
+    const key = ctx.__poolForTest.keys[0]
+    assert.ok(key.strikes >= 2 || (Number.isFinite(key.cooldownUntil) && key.cooldownUntil > Date.now()),
+      'with nobody else to blame the key must rest, got strikes=' + key.strikes)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('an ok:false snapshot without stale is still not fresh', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-ns': { displayName: 'ns', baseURL: 'https://ns.test/', apiKeyEnv: 'USTC_NS_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_NS_API_KEY', 'sk-ns')
+  const realFetch = globalThis.fetch
+  // quota 1.3.x can report a key-level failure WITHOUT the stale flag.
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
+      return new Response(JSON.stringify({ keys: [{
+        provider: 'ustc-ns', ok: false,
+        windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }],
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'ns', label: 'ns', credential: 'USTC_NS_API_KEY' }], managed: true })
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      await ctx.__refreshBudgetsForTest()
+      const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+      const seen = { body: null }
+      await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+        { writeHead() {}, end(text) { seen.body = JSON.parse(text) }, on() {} })
+      if (seen.body.budgetPoll && seen.body.budgetPoll.ok !== null) {
+        assert.equal(seen.body.budgetPoll.ok, false, 'an ok:false entry must not look fresh')
+        return
+      }
+    }
+    assert.fail('the poll never settled')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('a second apply does not rewrite the provider row', async (t) => {
+  const { apply } = await import('../index.js')
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  let edits = 0
+  const realEdit = ctx.configEditor.edit
+  ctx.configEditor.edit = async (...args) => { edits += 1; return realEdit(...args) }
+  apply(ctx, { keys: [], managed: true })
+  // Add through the route so the credential is a pool ref: only those get backfilled.
+  const keysRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  await keysRoute.handler({
+    method: 'POST', url: '/plugins/dsh-ustc-provider-manager/keys',
+    headers: { host: '127.0.0.1:12345', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+    on(event, handler) { if (event === 'data') handler(JSON.stringify({ label: 'keep', secret: 'sk-keep-secret' })); if (event === 'end') handler() },
+  }, { writeHead() {}, end() {}, on() {} })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  const before = edits
+  apply(ctx, { keys: [{ id: 'keep', label: 'keep', credential: 'USTC_POOL_KEEP_API_KEY' }], managed: true })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.ok(before > 0, 'the first apply should have written something')
+  assert.equal(edits, before, 'an unchanged row must not be written again: ' + edits + ' vs ' + before)
+})
