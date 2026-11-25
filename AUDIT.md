@@ -970,3 +970,18 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 **972 格矩阵**（3 绑定 × 3 tokenworks × 3 存量 × 3 editor × 3 credentials × 4 backend）：唯一 972 格、无缺格，915 PASS / 56 中类延迟 / 1 实验侧 flake。0 注册失败、0 撤回顺序失败、0 误收养、0 guard 失败、0 后端假成功。
 
 **第二十二轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第二十三轮（3 份已回，均无高危）v0.4.86 / 额度卡 1.3.19
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 长等待判定用**已 clamp 的 soonest**：3 小时墙报「约 1 分钟后恢复」；且不分原因，AUTH/500/strike 冷却全报 QUOTA | 中 | 修 | 用未 clamp 的原始等待做判定与文案；仅 `lastError` 为 QUOTA/RATE_LIMIT 且等待 ≥5min 才抛 QUOTA |
+| `keys-discovery-failed` 仍不可达：`discoverKeysFromConfig` 把读错误吞成 `[]` | 中 | 修 | 该函数不再吞错，`resolveKeys().error` 才可能非空 |
+| 首轮 poll 失败后第一步退避 10s → 冷启动盲窗被量化成 10s | 中 | 修 | 首步 1s→2s→5s…；settle 注册后主动 `refreshBudgets()` 一次 |
+| `?force=1` 会被并入「服务缺失时启动的构建」，拿回降级结果 | 中低 | 修 | force 在有 in-flight 时等待其结束后重新构建 |
+| 回拨样本用 `max(1,dt)` 当分母 → 伪造 burnRate 30/ms、ttw=2ms | 中低 | 修 | 回拨时 rate 沿用上一次，只更新 ratio/observedAt |
+| `STORE_NOT_READY` 不在宿主 retryableCodes → 启动窗口内请求必失败且不重试 | 中低 | 修 | 加入 retryableCodes |
+| 空 discovery 只在有 warning 时不缓存；静默空仍缓存 30s | 低 | 修 | 空 discovery 一律不缓存 |
+| 全部 key 取数失败时 reason 仍写 `no keys in snapshot` | 低 | 待办 | 区分 `rows-failed` 与 `no-keys` |
+
+单测 140/140；额度卡 35/35。冷启动实测：服务就绪时首轮 ok 用 0.08–0.6s（修复后首步退避 1s）。

@@ -342,6 +342,9 @@ export class KeyPool {
         // Sub-second spacing is noise (a manual refresh in the same tick): skip the
         // sample without touching observedAt, or the projection would freeze forever.
         if (!reset && !clockRolledBack && previous !== undefined && dt < 1000) continue
+        // A backwards clock cannot measure a rate: keep the previous one and update only
+        // the value, or the projection would claim the quota burns in milliseconds.
+        const measuredDt = clockRolledBack ? null : dt
         const budgetEntry = {
           used: sample.used,
           limit: sample.limit,

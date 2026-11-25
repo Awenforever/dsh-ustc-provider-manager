@@ -124,6 +124,8 @@ function refFor(label) {
 function declaredProviderRefs(editor) {
   if (!editor || typeof editor.configuration !== 'function') return new Set()
   let rows = []
+  // Best effort here: callers that need to distinguish a read failure use resolveKeys,
+  // which lets the error through.
   try { rows = editor.configuration() } catch { return new Set() }
   const refs = new Set()
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -144,7 +146,9 @@ function declaredProviderRefs(editor) {
 function discoverKeysFromConfig(editor) {
   if (!editor || typeof editor.configuration !== 'function') return []
   let rows = []
-  try { rows = editor.configuration() } catch { return [] }
+  // Swallowing this into an empty list is what made the caller's "discovery failed"
+  // branch unreachable: a failed read looked exactly like "nothing configured".
+  rows = editor.configuration()
   const found = []
   const seen = new Set()
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -614,18 +618,23 @@ export function apply(ctx, config = {}) {
           // wait rather than presenting this as a permanent failure.
           // Report a delay the host's retry policy can actually honour; a value above its
         // maxDelayMs makes it drop the retry instead of waiting.
-        const soonest = Math.max(1, Math.min(soonestRecoveryMs(Date.now()) || queueTimeoutMs, retryReportCapMs()))
-          // A recovery tens of minutes away is not a rate limit the host should retry in a
-          // minute: report it as quota exhaustion so the retry policy stops instead of
-          // burning a second round trip that cannot succeed.
-          const longWait = soonest >= retryReportCapMs()
-          if (longWait) {
-            note({ kind: 'exhausted', scope, message: 'quota exhausted for ' + Math.round(soonest / 60000) + 'min' })
-            throw new UpstreamError('额度已用尽，约 ' + Math.round(soonest / 60000) + ' 分钟后恢复', {
-              code: 'QUOTA',
-              failure: { message: 'quota exhausted', code: 'QUOTA' },
-            })
-          }
+        // The policy cap is what the host can honour; the REAL wait is what the user needs
+        // to hear, so keep both: clamped for providerRetryAfterMs, raw for the decision and
+        // the message.
+        const rawSoonest = soonestRecoveryMs(Date.now()) || queueTimeoutMs
+        const soonest = Math.max(1, Math.min(rawSoonest, retryReportCapMs()))
+        // Only a quota wall (or a rate limit that lasts until a window resets) is worth
+        // reporting as exhausted. A 500, an auth failure or a strike cooldown are key or
+        // provider faults: telling the user "quota exhausted" would be a lie.
+        const quotaBound = lastError !== null && (lastError.code === 'QUOTA' || lastError.code === 'RATE_LIMIT')
+        if (quotaBound && rawSoonest >= 5 * 60_000) {
+          const minutes = Math.max(1, Math.round(rawSoonest / 60_000))
+          note({ kind: 'exhausted', scope, message: 'quota exhausted for ' + minutes + 'min' })
+          throw new UpstreamError('额度已用尽，约 ' + minutes + ' 分钟后恢复', {
+            code: 'QUOTA',
+            failure: { message: 'quota exhausted', code: 'QUOTA' },
+          })
+        }
           note({ kind: 'exhausted', scope, message: 'all keys busy for ' + soonest + 'ms' })
           throw new UpstreamError('all keys are busy or cooling down', {
             code: 'RATE_LIMIT',
@@ -1546,7 +1555,8 @@ async function syncProviderRow(action) {
       return {
         mode: 'normal',
         maxRetries: 1,
-        retryableCodes: ['RATE_LIMIT', 'TIMEOUT', 'TRANSPORT', 'SERVER', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'STREAM_CLOSED', 'LB_TRIPPED'],
+        retryableCodes: [
+        'STORE_NOT_READY','RATE_LIMIT', 'TIMEOUT', 'TRANSPORT', 'SERVER', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'STREAM_CLOSED', 'LB_TRIPPED'],
         initialDelayMs: 2_000,
         maxDelayMs: 60_000,
         jitterRatio: 0.1,
@@ -1600,6 +1610,8 @@ async function syncProviderRow(action) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
       // Advertise keys that predate the provider rows, now that registration is done.
+    // The first poll usually ran before the services were ready; ask again now that they are.
+    void refreshBudgets().catch(() => { /* the timer will retry */ })
     void (async () => {
       // Serial: both need the config editor's file lock, and a 4-8s edit makes a same-tick
       // start fail silently on one side.
@@ -1696,8 +1708,10 @@ async function syncProviderRow(action) {
           failures = budgetPollState.ok === false ? failures + 1 : 0
         }
         // Cap the backoff at one minute: after an outage the walls must come back quickly,
-        // and every blind minute is a minute the pool can walk into a wall.
-        const wait = failures === 0 ? 30_000 : Math.min(10_000 * 2 ** (failures - 1), 60_000)
+        // and every blind minute is a minute the pool can walk into a wall. The first
+        // failure retries in a second: on a cold start the failure is usually "not ready
+        // yet", and a 10s first step turned that into a 10s blind window.
+        const wait = failures === 0 ? 30_000 : Math.min(1_000 * 2 ** (failures - 1), 60_000)
         schedule(wait)
       }, delay)
     }
