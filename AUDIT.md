@@ -658,3 +658,17 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 单测 115 -> **119**。审计证据脚本 `%TEMP%\r16-adv\{e1-clock,e2-pending,e3-proto,e4-ui2,e5-cap}.mjs`。
 
 **第十六轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第十六轮 r16-tokenworks（2 高危）v0.4.65 / 额度卡 1.3.8
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **TokenWorks `snapshot()` 无超时 + 挂起 promise 被永久缓存** → 快照永久 pending，只能重启 | **高**（额度卡） | 修 | 用 `withTimeout(8s)` 包住；失败不缓存，按 `tokenworks-error` 降级 |
+| **平台封禁被兄弟 key 的成功误清**：任一 entry 成功就 `setBlocked(全量)`，被封 key 自己 `ok:false` 时不在集合里 | **高** | 修 | `setBlocked` 支持对象映射做**按 id 局部更新**；用例「A 封禁+A 失败+B 成功 → A 仍封」 |
+| 名为 `llm` 的 key → `ustc-llm` 与 TokenWorks 行撞名，被 merge 去重丢掉 | 中高 | 修 | 把 `llm` 纳入保留 id |
+| 去重只按 provider 不看健康度：TokenWorks 的 error 行会把自身健康行整行丢弃 | 中 | 修 | 合并时优先健康行（`ok===true`） |
+| catch 形状缺 `warnings/source/pollAfterMs`，原始异常串进 `errors[].reason` | 低 | 修 | 复用正常错误形状 |
+
+单测 119 -> **120**；额度卡 4/4。审计实测：合并后 4 keys（池 key 未被吞）、端到端 ratio 0.167/0.086/0.20、封禁误清 true→false（已修）。
+
+**第十六轮累计 3 个高危 -> 连续无高危 0/3**

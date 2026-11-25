@@ -920,8 +920,12 @@ export function apply(ctx, config = {}) {
       }
       // An empty or partial snapshot means "no data", not "nothing is blocked": clearing
       // on absence would make a platform-banned key selectable again.
-      const reported = new Set(idsWithBlockedFlag)
-      if (reported.size > 0) pool.setBlocked(blockedIds)
+      // Merge per id: only a row that actually reported a boolean verdict may change that
+      // key's block. Replacing the whole set would clear a block on a key whose own row
+      // failed, just because a sibling key succeeded.
+      const blockedMerge = {}
+      for (const id of idsWithBlockedFlag) blockedMerge[id] = blockedIds.has(id)
+      if (Object.keys(blockedMerge).length > 0) pool.setBlocked(blockedMerge)
       const ids = Object.keys(observations)
       const signature = ids.map((id) => id + ':' + JSON.stringify(observations[id])).join('|')
       // A 30s heartbeat would otherwise flush real failures out of the ring buffer.
@@ -1063,7 +1067,9 @@ function desiredProviderRow(existing, action) {
   }
   // 'ustc-lb' is this plugin's own adapter id: advertising a provider with that name makes
   // the host's registerAdapter throw DUPLICATE_ADAPTER and drop the entire group.
-  if (action.id === 'lb' || 'ustc-' + action.id === PROVIDER) {
+  // 'ustc-llm' is the row a TokenWorks host publishes for its own account; a pool key
+  // with that id would be merged away and silently lose its quota data.
+  if (action.id === 'lb' || action.id === 'llm' || 'ustc-' + action.id === PROVIDER) {
     return { remove: false, skip: 'provider-id-reserved', row: null }
   }
   if (existing !== undefined && existing !== null && existing.apiKeyEnv !== action.ref) {

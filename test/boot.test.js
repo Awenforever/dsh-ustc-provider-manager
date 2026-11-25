@@ -1235,3 +1235,56 @@ test('a pending ref with no credential is cleared, not reported', async (t) => {
     { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
   assert.deepEqual(captured.body.orphans, [], 'a ref with no stored credential is not an orphan')
 })
+
+test('a blocked key keeps its block when its own row fails', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-ban': { displayName: 'ban', baseURL: 'https://ban.test/', apiKeyEnv: 'USTC_BAN_API_KEY' },
+      'ustc-fine': { displayName: 'fine', baseURL: 'https://fine.test/', apiKeyEnv: 'USTC_FINE_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_BAN_API_KEY', 'sk-ban')
+  ctx.credentials.set('USTC_FINE_API_KEY', 'sk-fine')
+  const realFetch = globalThis.fetch
+  let snapshot = null
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/dsh-ustc-quota/snapshot')) {
+      return new Response(JSON.stringify(snapshot), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'ban', label: 'ban', credential: 'USTC_BAN_API_KEY' },
+      { id: 'fine', label: 'fine', credential: 'USTC_FINE_API_KEY' },
+    ], managed: true })
+    const pool = ctx.__poolForTest
+    // First poll: ban is blocked, fine is healthy.
+    snapshot = { keys: [
+      { provider: 'ustc-ban', ok: true, blocked: true, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] },
+      { provider: 'ustc-fine', ok: true, blocked: false, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] },
+    ] }
+    // The poller may already be mid-flight; retry until this snapshot has landed.
+    for (let i = 0; i < 40 && pool.keys.find((key) => key.id === 'ban').platformBlocked !== true; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      await ctx.__refreshBudgetsForTest()
+    }
+    assert.equal(pool.keys.find((key) => key.id === 'ban').platformBlocked, true, 'the ban must be recorded')
+    // Second poll: ban's own row fails, fine still succeeds.
+    snapshot = { keys: [
+      { provider: 'ustc-ban', ok: false, windows: [] },
+      { provider: 'ustc-fine', ok: true, blocked: false, windows: [{ id: '24h', used: 12, limit: 100, state: 'active', source: 'key' }] },
+    ] }
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      await ctx.__refreshBudgetsForTest()
+    }
+    assert.equal(pool.keys.find((key) => key.id === 'ban').platformBlocked, true,
+      'a sibling key succeeding must not clear another key\'s platform block')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

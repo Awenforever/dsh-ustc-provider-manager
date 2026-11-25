@@ -223,7 +223,21 @@ export class KeyPool {
     this.stickyLimit = limits.stickyLimit ?? 512
   }
   /** Keys the quota provider reports as blocked, independent of their window ratios. */
+  /**
+   * Apply platform-block verdicts.
+   *
+   * A plain set/array is treated as the complete verdict (every unlisted key unblocked).
+   * An object map is a partial update: only the listed keys change, so a key whose own
+   * row failed keeps whatever verdict it already had.
+   */
   setBlocked(ids) {
+    if (ids !== null && typeof ids === 'object' && !Array.isArray(ids) && !(ids instanceof Set)) {
+      for (const key of this.keys) {
+        const verdict = ids[key.id]
+        if (typeof verdict === 'boolean') key.platformBlocked = verdict
+      }
+      return this
+    }
     const next = ids instanceof Set ? ids : new Set(Array.isArray(ids) ? ids : [])
     for (const key of this.keys) key.platformBlocked = next.has(key.id)
     return this
