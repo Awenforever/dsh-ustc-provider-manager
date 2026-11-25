@@ -335,9 +335,13 @@ export class KeyPool {
         const dt = previous !== undefined && Number.isFinite(previous.observedAt)
           ? now - previous.observedAt
           : 0
+        // A negative dt means the clock moved backwards. Treating it as sub-second noise
+        // dropped every sample for as long as the drift lasted, so the wall stopped
+        // updating exactly when the clock was wrong.
+        const clockRolledBack = dt < 0
         // Sub-second spacing is noise (a manual refresh in the same tick): skip the
         // sample without touching observedAt, or the projection would freeze forever.
-        if (!reset && previous !== undefined && dt < 1000) continue
+        if (!reset && !clockRolledBack && previous !== undefined && dt < 1000) continue
         const budgetEntry = {
           used: sample.used,
           limit: sample.limit,

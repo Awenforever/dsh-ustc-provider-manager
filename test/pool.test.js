@@ -514,3 +514,15 @@ test('sequential borrows rotate across every spare key', () => {
   assert.ok(spare.has('spare1') && spare.has('spare2'),
     'a sequential borrower must not starve a spare key, got ' + borrowed.join(','))
 })
+
+test('a backwards clock still updates the wall', () => {
+  const pool = new KeyPool([{ id: 'k' }], {})
+  const t0 = 1_000_000
+  pool.updateBudgets({ k: { '24h': { used: 10, limit: 100 } } }, t0)
+  // The clock jumps back 600s before the next sample.
+  pool.updateBudgets({ k: { '24h': { used: 95, limit: 100 } } }, t0 - 600_000)
+  const key = pool.keys[0]
+  assert.ok(key.budgets['24h'], 'the sample must be recorded')
+  assert.equal(Math.round(key.budgets['24h'].ratio * 100), 95,
+    'a negative dt must not drop the sample: ' + JSON.stringify(key.budgets['24h']))
+})

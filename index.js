@@ -615,6 +615,17 @@ export function apply(ctx, config = {}) {
           // Report a delay the host's retry policy can actually honour; a value above its
         // maxDelayMs makes it drop the retry instead of waiting.
         const soonest = Math.max(1, Math.min(soonestRecoveryMs(Date.now()) || queueTimeoutMs, retryReportCapMs()))
+          // A recovery tens of minutes away is not a rate limit the host should retry in a
+          // minute: report it as quota exhaustion so the retry policy stops instead of
+          // burning a second round trip that cannot succeed.
+          const longWait = soonest >= retryReportCapMs()
+          if (longWait) {
+            note({ kind: 'exhausted', scope, message: 'quota exhausted for ' + Math.round(soonest / 60000) + 'min' })
+            throw new UpstreamError('额度已用尽，约 ' + Math.round(soonest / 60000) + ' 分钟后恢复', {
+              code: 'QUOTA',
+              failure: { message: 'quota exhausted', code: 'QUOTA' },
+            })
+          }
           note({ kind: 'exhausted', scope, message: 'all keys busy for ' + soonest + 'ms' })
           throw new UpstreamError('all keys are busy or cooling down', {
             code: 'RATE_LIMIT',
