@@ -910,7 +910,10 @@ export function apply(ctx, config = {}) {
       const origins = Array.isArray(quotaOrigin) ? quotaOrigin : [quotaOrigin]
       for (const origin of origins) {
         try {
-          const attempt = await fetch(origin + '/plugins/dsh-ustc-quota/snapshot', {
+          // A cold-start poll can reach the quota plugin before its services are ready; a
+          // cached empty answer would keep the walls off for the whole TTL.
+          const forceFirst = budgetPollState.ok !== true ? '?force=1' : ''
+          const attempt = await fetch(origin + '/plugins/dsh-ustc-quota/snapshot' + forceFirst, {
             headers: { accept: 'application/json' },
             signal: controller.signal,
           })
