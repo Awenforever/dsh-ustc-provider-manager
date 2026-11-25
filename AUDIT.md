@@ -1247,3 +1247,19 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 - 修掉包内容问题：pool 的 `files` 曾含整个 `scripts/` 目录（会把开发脚本打进包），改为只列 `scripts/rollback-default-model.ps1`；两仓加 `.npmignore` 排除 `test/` 与 preflight。
 - 最终包内容：pool **12 文件**、quota **11 文件**，均不含 test/ 与 preflight。
 - RELEASE.md 增加「自动门」章节，指向该脚本。
+
+### 第三十轮：桌面视觉验收的实测限制（未解决）
+
+尝试用 `windows-real-desktop-control` 技能在 VM 上截取桌面/DSH 窗口，两次投递到 session 1 都失败：
+
+```
+current shell: session=0 interactive=False user=DESKTOP-GB7NLMT\king
+elapsed: 199 s / 183 s; finished=False
+warning: the payload wrote no marker within 180 s
+```
+
+原因：VM 的控制台交互会话属于 `administrator`（`query user` 显示 `administrator console 1`），而 SSH 登录用户是 `king`。
+由 `king` 创建、投递到 session 1 的计划任务无法在该用户的桌面上运行，因此 payload 永远写不出完成标记。
+
+**这是环境限制，不是待修 bug**。可行路径只有两条：以 `administrator` 身份 SSH 登录后投递，或由操作员在 VM 桌面上手动截图。
+在此之前，「卡片/设置页的视觉验收」保持**未完成**状态，发布门不放行。
