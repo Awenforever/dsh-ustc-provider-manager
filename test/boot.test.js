@@ -1381,3 +1381,43 @@ test('a stale reserved provider row is withdrawn before registration', async (t)
   const providers = (piAi.override && piAi.override.providers) || {}
   assert.equal(providers['ustc-lb'], undefined, 'the stale row must be gone: ' + JSON.stringify(Object.keys(providers)))
 })
+
+test('the budget poll keeps working after the first success', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-keep': { displayName: 'keep', baseURL: 'https://k.test/', apiKeyEnv: 'USTC_KEEP_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_KEEP_API_KEY', 'sk-keep')
+  const realFetch = globalThis.fetch
+  let polls = 0
+  globalThis.fetch = async (url) => {
+    // Only a real loopback URL counts: a mangled origin would not reach the route.
+    if (!String(url).startsWith('http://127.0.0.1:')) throw new Error('bad origin ' + url)
+    if (String(url).includes('/dsh-ustc-quota/snapshot')) {
+      polls += 1
+      return new Response(JSON.stringify({ keys: [{ provider: 'ustc-keep', ok: true, windows: [{ id: '24h', used: 10, limit: 100, state: 'active', source: 'key' }] }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'keep', label: 'keep', credential: 'USTC_KEEP_API_KEY' }], managed: true })
+    // The first poll caches the working origin; later polls must reuse it. Iterating a
+    // cached string yields characters, so a follow-up would fetch 'h/plugins/...'. The
+    // background poller runs too, so keep asking until enough polls have landed.
+    for (let i = 0; i < 30 && polls < 3; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await ctx.__refreshBudgetsForTest()
+    }
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const seen = { body: null }
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { seen.body = JSON.parse(text) }, on() {} })
+    assert.ok(polls >= 3, 'every poll must reach the quota route, got ' + polls)
+    assert.equal(seen.body.budgetPoll.ok, true, 'the poll must stay healthy: ' + JSON.stringify(seen.body.budgetPoll))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

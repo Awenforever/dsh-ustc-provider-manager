@@ -877,7 +877,8 @@ export function apply(ctx, config = {}) {
     const timeout = setTimeout(() => controller.abort(), 25_000)
     try {
       let response = null
-      for (const origin of quotaOrigin) {
+      const origins = Array.isArray(quotaOrigin) ? quotaOrigin : [quotaOrigin]
+      for (const origin of origins) {
         try {
           const attempt = await fetch(origin + '/plugins/dsh-ustc-quota/snapshot', {
             headers: { accept: 'application/json' },
