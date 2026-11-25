@@ -1202,3 +1202,11 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 - 快照缓存 `return` 已恢复（1.3.26）。
 - **无自动守卫**：为它写了 3 版测试（无 provider 行 / 加 configEditor 桩 / 直接探针），三次都得到 `calls=0`，说明我的桩没能走到 `readProvider` 的真实路径；旧代码下同样通过，即不判别。按既定规矩删除，不留假守卫。
 - 因此该项标注为「修复已做，待审计复核」。下一轮请审计用其自有 harness（`%TEMP%\r27beh` 那套）复测「两次 snapshot 只打一次上游」。
+
+### 第二十八轮：缓存守卫已补齐（推翻第二十七轮的「无守卫」标注）
+
+上一轮我写不出判别性测试，原因是探针缺少 `settings.requestTimeoutMs`：`AbortSignal.timeout(undefined)` 在 `fetch` 调用**之前**就抛错，所以上游计数恒为 0，测试与修复无关地「通过」。
+
+补上该字段后探针立即正确：`providers=1 ok=true callsFirst=2 callsAfterSecond=2`——两次 snapshot 共 2 次上游调用，第二次命中缓存。
+
+据此新增用例「the snapshot cache answers a second poll inside the TTL」，把空分支还原后**立即变红**。额度卡 40/40。
