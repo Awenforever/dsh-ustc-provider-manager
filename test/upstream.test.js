@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildBody, postStream, translateChunk } from '../upstream.js'
+import { buildBody, postStream, translateChunk, failureForStatus } from '../upstream.js'
 
 function assemble (chunks) {
   // Mirrors DSH BlockAssembler: one partial per index, block-end closes it.
@@ -248,4 +248,15 @@ test('token counters sent as strings are not silently zeroed', async () => {
   assert.equal(state.usage.inputTokens, 1234)
   assert.equal(state.usage.outputTokens, 56)
   assert.equal(state.usage.totalTokens, 1290)
+})
+
+test('an exhausted key budget is quota, not a bad request', () => {
+  // The gateway returns 422 {type:'budget_exceeded'} when a key has spent its window.
+  // Classifying that as INVALID_REQUEST left the key in rotation, so every request it
+  // received could only fail.
+  const body = JSON.stringify({ error: { message: 'ExceededBudget: Key over 3h budget. Spend=$30.0267, Limit=$30.00', type: 'budget_exceeded', code: '422' } })
+  const failure = failureForStatus(422, body)
+  assert.equal(failure.code, 'QUOTA', 'an exhausted budget must be quota: ' + JSON.stringify(failure))
+  // A genuinely malformed request must still be a client error.
+  assert.equal(failureForStatus(422, '{"error":{"message":"messages: field required"}}').code, 'INVALID_REQUEST')
 })

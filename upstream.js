@@ -130,13 +130,17 @@ function inBandFailure(error) {
   return { code: 'INVALID_REQUEST', message: 'upstream error: ' + message }
 }
 
-function failureForStatus(status, text) {
+export function failureForStatus(status, text) {
   const detail = String(text || '').slice(0, 300)
   if (/context[\s_-]*(window|length)|maximum context|too many tokens|prompt is too long|input is too long/i.test(detail)) {
     return { code: 'CONTEXT_WINDOW_EXCEEDED', message: 'context window exceeded: ' + detail }
   }
   if (status === 401 || status === 403) return { code: 'AUTH', message: 'auth rejected: ' + detail }
-  if (status === 402) return { code: 'QUOTA', message: 'quota exhausted: ' + detail }
+  // The gateway reports an exhausted key budget as 422 {type:"budget_exceeded"}; treating
+  // it as a client error would keep sending requests to a key that cannot serve them.
+  if (status === 402 || (/budget_exceeded|exceededbudget/i.test(detail) && (status === 422 || status === 400))) {
+    return { code: 'QUOTA', message: 'quota exhausted: ' + detail }
+  }
   if (status === 429) return { code: 'RATE_LIMIT', message: 'rate limited: ' + detail }
   if (status === 408 || status === 425) return { code: 'TIMEOUT', message: 'upstream timeout: ' + detail }
   if (status >= 500) return { code: 'SERVER', message: 'upstream server error: ' + detail }

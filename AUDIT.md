@@ -1012,3 +1012,13 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 真机复核：8/8 运行时文件 sha256 与仓库全等；`/state.version=0.4.87`、quota 1.3.19；六并发 4.9–6.6s 全 served；近 3h 日志 LB_TRIPPED/strike/fuse-tripped 命中 0；伪 Host/Origin/Sec-Fetch-Site 均 403；`/state`、`/keys` 无密钥。
 
 单测 141 -> **142**。
+
+### 第二十四轮真机实测（新发现 1 高危）v0.4.89
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **上游用 422 `budget_exceeded` 报告 key 额度耗尽，我归类成 `INVALID_REQUEST`**（客户端错误、不重试、不休息该 key）→ 已用尽的 key 仍在轮转，命中它的请求必失败。真机实测 wjh 已 `Spend=$30.0267/Limit=$30.00`，selftest 4/6 | **高** | 修 | 422/400 且 body 含 `budget_exceeded/ExceededBudget` → `QUOTA`（key 级、按窗口 reset 休息）；真正畸形的 422 仍为 `INVALID_REQUEST`。用例覆盖两侧 |
+
+发现方式：部署 0.4.88 后 `selftest=4/6`，查 `/state` 得 `wjh lastError={"code":"INVALID_REQUEST","status":422,"message":"upstream rejected the request (422): {...ExceededBudget: Key over 3h budget. Spend=$30.0267, Limit=$30.00...}"}`。
+
+单测 142 -> **143**。
