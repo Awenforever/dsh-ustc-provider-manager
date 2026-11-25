@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { VERSION } from '../version.js'
 
 const here = new URL('..', import.meta.url)
@@ -23,13 +24,19 @@ test('the tarball ships everything the README tells the user to run', () => {
   assert.ok(!pkg.files.some((entry) => entry === 'test' || entry.endsWith('.tgz')))
 })
 
-test('the release package is complete and the versions agree', async () => {
-  // The version story has drifted twice and shipped install docs pointing at an older
-  // build. This runs the same preflight a human would run before tagging.
+test('the release gate passes on a clean tree', async () => {
+  // A gate that only reports is not a gate: an earlier version printed the failure and
+  // still exited 0, and the file-list test beside it compared strings to strings.
   const { execFileSync } = await import('node:child_process')
-  const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-  const out = execFileSync(process.execPath, ['scripts/preflight-release.mjs'], { cwd: root, encoding: 'utf8' })
+  const { fileURLToPath } = await import('node:url')
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const out = execFileSync(process.execPath, [path.join(root, 'scripts', 'preflight-release.mjs')], { cwd: root, encoding: 'utf8' })
   const report = JSON.parse(out)
-  assert.equal(report.version, JSON.parse((await import('node:fs')).readFileSync(root + 'package.json', 'utf8')).version)
-  assert.ok(report.files.includes('index.js'))
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
+  assert.equal(report.version, pkg.version)
+  for (const entry of pkg.files) {
+    if (entry.includes('*') || entry.includes('/')) continue
+    assert.ok(report.files.includes(entry), 'the package must contain ' + entry)
+  }
+  assert.equal(report.files.some((file) => file.startsWith('test/')), false, 'the package must not ship tests')
 })

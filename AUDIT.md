@@ -1263,3 +1263,14 @@ warning: the payload wrote no marker within 180 s
 
 **这是环境限制，不是待修 bug**。可行路径只有两条：以 `administrator` 身份 SSH 登录后投递，或由操作员在 VM 桌面上手动截图。
 在此之前，「卡片/设置页的视觉验收」保持**未完成**状态，发布门不放行。
+
+### 第二十九轮 audit29-preflight（1 高危）v0.4.101 / 额度卡 1.3.29
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **我新写的发布门根本不拦**：包内容检查只 `failures.push` 不 `exit`，而唯一的 `exit(1)` 在 pack **之前** → 缺文件/含 test 仍 exit 0 且不打印。meta.test 的第二份清单只比对 `files` 字符串，不比对磁盘与真实包 → 150/150 全绿 | **高** | 修 | 重写：所有检查累积到末尾统一打印 + exit 1；必需清单从 `files` + 磁盘派生；禁运清单显式列出；README 正则补 `-<ver>.tgz`；root 改 `fileURLToPath`（原 `URL.pathname` 在含空格路径下 ENOENT） |
+| 破坏实验验证：version.js 漂移 exit 1 ✓、`@旧版` pin exit 1 ✓、删 `scripts/rollback-default-model.ps1` **exit 0** ✗（磁盘+包均缺）、`files` 加 `RELEASE.md` exit 0 ✗、README `-0.4.99.tgz` exit 0 ✗、含空格路径 ENOENT ✗ | — | 修后 | 前两项修复后逐一复测：缺文件 exit 1（2 条错误）、tgz pin exit 1、dev-only exit 1 |
+
+打包真实性经审计核对：真 `npm pack` 12 文件与 `--dry-run --json` 逐文件 sha256 相同，无 test/、preflight、*.tgz；README 列出的运行时文件全部在包内，import 图闭合。
+
+**第二十九轮判定：1 个高危 -> 连续无高危 0/3**
