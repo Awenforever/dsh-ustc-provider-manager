@@ -1030,3 +1030,16 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 | 我的端到端粘性测试是**假信号**：`/selftest` 自造 scope、不认我传的 `scope` 参数，所以「同一会话拿到不同 key」不是产品缺陷 | 验收方法问题 | 修 | 给 `/selftest` 加 `scope` 参数（仅 debugRoutes）；真机复测 `convA=wmw,wmw,wmw` |
 
 **真机端到端（0.4.90）**：`convA=wmw,wmw,wmw`（三轮同 key，粘性成立）；`convB=wmw`（顺序会话同 key 属最小负载选择，非缺陷）；`convC_parallel=wmw,lja,wmw,lja`（4 并发跨 2 个可用 key，wjh 已因 QUOTA 冷却被正确排除）；`stickySize=24`（上限 512，FIFO 淘汰，非泄漏）。
+
+### 第二十四轮（真机 + 发布路径验证）v0.4.90
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **上游 422 `budget_exceeded` 被归类成 `INVALID_REQUEST`**（客户端错误、不休息该 key）→ 已用尽的 key 仍在轮转，命中必失败。真机 wjh `Spend=$30.0267/Limit=$30.00`、selftest 4/6 | **高** | 修 | 422/400 + body 含 `budget_exceeded` → `QUOTA`（key 级休息）；畸形 422 仍 INVALID_REQUEST。修后 selftest 6/6、`wjh hard=cooling last=QUOTA` |
+| 我的端到端粘性测试是假信号：`/selftest` 自造 scope、不认 `scope` 参数 | 验收方法 | 修 | 加 `scope` 参数；真机复测 `convA=wmw,wmw,wmw`、并发 `wmw,lja,wmw,lja` |
+| `dsh plugin add <tgz>` 对**已有目录**报「Already up to date」不重建（pnpm 认为已装） | 部署流程 | 记录 | 干净 profile 实测正常（见下）；覆盖式升级需先 remove |
+| 手工拷贝部署导致 quota 目录 package.json=1.1.59 而 index.js=1.3.19 | 部署流程 | 记录 | 停用文件拷贝方式；发布用 tarball |
+
+**发布安装路径在干净 profile 验证通过**：`dsh plugin --profile relcheck add <tgz>` ×2 → `dsh-ustc-provider-manager = 0.4.90`、`dsh-ustc-quota = 1.3.19`，两次 exit=0。
+
+**desktop profile 恢复后**：`selftest 6/6`、`version=0.4.90`、`budget ok keys=3`、三 key fresh、`quota=1.3.19 keys=3`。

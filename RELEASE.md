@@ -29,3 +29,18 @@ Notes
 3. GitHub release，正文只写：变更、兼容性、用户需要做的动作；不写机器名、profile、部署路径。
 4. 用 tgz 在测试 profile 安装，核对 `client.js` 的 `VERSION` 与 `/state.version`。
 5. 在 VM 上跑 `selftest` 与一次真实工具调用。
+
+## 安装路径验证（2026-11-25 实测）
+
+**干净 profile：已验证可用。** 两个 tarball 用宿主接口安装，版本精确匹配：
+
+```
+dsh plugin --profile <p> add pool-0.4.90.tgz    → dsh-ustc-provider-manager 0.4.90
+dsh plugin --profile <p> add quota-1.3.19.tgz   → dsh-ustc-quota 1.3.19
+```
+
+**覆盖式升级：必须先移除再安装。** 若目标目录已存在（尤其是手工拷贝或 junction 部署留下的），
+`dsh plugin add` 会回 `Already up to date` 而不重建目录，导致 `package.json` 与实际代码版本不一致。
+正确做法：先 `dsh plugin --profile <p> remove <name>`，再 `add <tgz>`。
+
+**不要用「覆盖 node_modules 里的文件」方式升级。** 那样会留下运行代码与包元数据版本不一致的混合状态。
