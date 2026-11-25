@@ -1585,6 +1585,11 @@ test('adoption is skipped while the credential store is still coming up', async 
     'an unverifiable ref must not be adopted: ' + JSON.stringify(captured.body.orphans))
   const kinds = (captured.body.log || []).map((entry) => entry.kind)
   assert.ok(kinds.includes('orphans-skipped'), 'the skip must be visible in the log: ' + kinds.join(','))
+  // "Could not ask" must NOT clear the tag: the credential may still be in the store, and
+  // clearing it would leave the label permanently un-recreatable.
+  const pendingRefs = (ctx.fiber.entry.options.config && ctx.fiber.entry.options.config.pendingRefs) || []
+  assert.ok(pendingRefs.includes('USTC_POOL_LATE_API_KEY'),
+    'an unverified ref must stay tagged for the next start: ' + JSON.stringify(pendingRefs))
 })
 
 test('a dispose during the withdrawal window cancels the registration', async (t) => {
@@ -1654,4 +1659,30 @@ test('quota numbers for another credential are not applied to this key', async (
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+test('a credential that cannot be described stays tagged', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  // The store exists but cannot answer. That is neither "present" nor "absent": the tag
+  // must survive, or the credential becomes invisible AND its label un-recreatable.
+  ctx.credentials.describe = async () => { throw new Error('EIO') }
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: { pendingRefs: ['USTC_POOL_UNSURE_API_KEY'] } } } }
+  apply(ctx, { keys: [], managed: true })
+  const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  const captured = { body: null }
+  for (let i = 0; i < 60; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    if ((captured.body.log || []).some((entry) => entry.kind === 'orphans-skipped')) break
+  }
+  const pendingRefs = (ctx.fiber.entry.options.config && ctx.fiber.entry.options.config.pendingRefs) || []
+  assert.ok(pendingRefs.includes('USTC_POOL_UNSURE_API_KEY'),
+    'an undescribable ref must stay tagged: ' + JSON.stringify(pendingRefs))
+  assert.deepEqual(captured.body.orphans, [], 'it must not be reported as an orphan either')
+  assert.ok((captured.body.log || []).some((entry) => entry.kind === 'orphans-skipped'),
+    'the skip must be visible')
 })

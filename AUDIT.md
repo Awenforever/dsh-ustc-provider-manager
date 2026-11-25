@@ -872,3 +872,15 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 | 卡片平台封禁措辞与号池页不一致；删光 key 后空态原因不准 | 低 | 待办 | 卡片单独文案 + 空态区分 |
 
 单测 132 -> **133**；额度卡 34/34。审计确认：干净 profile 空池→NO_KEY 中文引导→add→provider 行含 models→额度两路发现→三窗口到账→请求 served 全通；0.4.52 起残留 `ustc-lb` 在注册前被撤；断网退避 10→20→40→60s 封顶。
+
+### 第二十轮 audit20-sec（无高危，1 中）v0.4.78 / 额度卡 1.3.17
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **收养把「无法核验」当「不存在」**：只清 pendingRefs、不记 orphan 也不写日志 → 凭据仍在库里却永久不可见，同名 label 再加恒回 `credential-name-in-use`，设置页无提示、无删除入口（可用性锁死，无泄漏） | 中 | 修 | 未核验 ⇒ **保留 tag** 并记 `orphans-skipped{reason:unverified}`；只有 describe 显式 `configured:false` 才清；adopt 用调用方已取得的 store（删掉二次 `ctx.get`）。用例「describe 抛错时 tag 必须保留」，改回清除即红 |
+| `peerIsLoopback` 仍回退 `request.remoteAddress`（非 Node 标准字段），若封装层将来用转发头填充它，一跳即管理面绕过 | 低 | 修 | 删回退，只用 `socket.remoteAddress` |
+| 额度卡 guard 不看 `Sec-Fetch-Site`：远端页面用 no-cors GET（无 Origin、peer 是本机浏览器进程）可触发快照与更新检查（响应受 CORS 保护不可读，仅有副作用） | 低 | 修 | 补 `sec-fetch-site: cross-site` 拒绝（与号池同款） |
+| 0.4.75 的「注册后回填」未纳入 effect 取消：热重载后旧实例继续写同一 profile | 低 | 修 | `backfillProviderRows(() => cancelled)` 提前退出 |
+| `budgetPoll.reason` 存未 scrub 的原始异常串并直出 /state | 低 | 修 | 输出时统一 scrub |
+
+单测 133 -> **134**；额度卡 34/34。审计确认：**本机网卡自证不可伪造**——真机远端 NAS 伪造 `Host: 127.0.0.1/[::1]/本机IP`、`X-Forwarded-For`、`X-Real-IP`、`Forwarded`、`Host: [::ffff:127.0.0.1]` 全部 403，仅带 adminToken 得 200；`bareAddress` 72 格矩阵无绕过；/state 与 /keys 不含密钥。

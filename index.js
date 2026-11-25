@@ -1312,7 +1312,7 @@ async function syncProviderRow(action) {
    * writes with a 2s lock. Starting it before the withdrawal wins the queue and makes the
    * withdrawal time out — so it runs only after registration has settled.
    */
-  async function backfillProviderRows() {
+  async function backfillProviderRows(shouldStop = null) {
     const editor = await waitForService('configEditor')
     if (editor === null) {
       note({ kind: 'backfill-skipped', reason: 'no-config-editor' })
@@ -1320,6 +1320,7 @@ async function syncProviderRow(action) {
     }
     let fixed = 0
     for (const key of pool.keys) {
+      if (shouldStop !== null && shouldStop() === true) return
       if (typeof key.credential !== 'string' || !key.credential.startsWith(POOL_REF_PREFIX)) continue
       const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential })
       if (result.ok) fixed += 1
@@ -1351,7 +1352,7 @@ async function syncProviderRow(action) {
   }
 
   /** Adopt refs a previous process left mid-add, so they are visible after a restart. */
-  async function adoptStrandedRefs() {
+  async function adoptStrandedRefs(store) {
     const entry = ctx.fiber && ctx.fiber.entry
     const editor = ctx.get('configEditor')
     if (entry === undefined || editor === undefined) return 0
@@ -1363,24 +1364,31 @@ async function syncProviderRow(action) {
       if (typeof key.credential === 'string') referenced.add(key.credential)
     }
     let adopted = 0
-    const store = ctx.get('credentials')
+    let unverified = 0
     for (const ref of pending) {
       if (referenced.has(ref)) continue
-      // Only a ref the store actually holds is stranded. A ref left behind by a FAILED
-      // write must not be treated as ours: that would grant overwrite rights later.
-      let configured = false
+      let described = null
       try {
-        const described = store && typeof store.describe === 'function' ? await store.describe(ref) : null
-        // "Could not ask" is not "yes": only an explicit configured:true counts.
-        configured = described !== null && described !== undefined && described.configured === true
-      } catch { configured = false }
-      if (!configured) {
+        described = store !== null && store !== undefined && typeof store.describe === 'function'
+          ? await store.describe(ref)
+          : null
+      } catch { described = null }
+      if (described === null || described === undefined) {
+        // "Could not ask" is neither "yes" nor "no". Keep the tag so the next start can
+        // retry: clearing it would reset the tag while the credential stays in the store,
+        // and the operator would then be unable to re-create that label at all.
+        unverified += 1
+        continue
+      }
+      if (described.configured !== true) {
+        // The store says this ref holds nothing: the tag is stale, drop it.
         await persistPendingRef(ref, 'clear').catch(() => false)
         continue
       }
       noteOrphan(ref)
       adopted += 1
     }
+    if (unverified > 0) note({ kind: 'orphans-skipped', reason: 'unverified', count: unverified })
     return adopted
   }
 
@@ -1490,7 +1498,7 @@ async function syncProviderRow(action) {
           note({ kind: 'orphans-skipped', reason: 'no-credentials' })
           return
         }
-        const adopted = await adoptStrandedRefs()
+        const adopted = await adoptStrandedRefs(store)
         if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
       } catch { /* adoption is best effort */ }
     })()
@@ -1515,7 +1523,7 @@ async function syncProviderRow(action) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
       // Advertise keys that predate the provider rows, now that registration is done.
-      void backfillProviderRows().catch(() => { /* advertising is best-effort */ })
+      void backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
       return () => {
         cancelled = true
         try { registration?.replace?.([]) } catch {}
@@ -2032,9 +2040,10 @@ async function syncProviderRow(action) {
   }
 
   function peerIsLoopback(request) {
+    // Only the socket address: this is the one field a caller cannot influence.
     const address = request && request.socket && typeof request.socket.remoteAddress === 'string'
       ? request.socket.remoteAddress
-      : (request && typeof request.remoteAddress === 'string' ? request.remoteAddress : '')
+      : ''
     if (address === '') return false
     const plain = address.startsWith('::ffff:') ? address.slice(7) : address
     return plain === '::1' || plain === '127.0.0.1' || plain.startsWith('127.')
@@ -2379,7 +2388,11 @@ async function syncProviderRow(action) {
         at: pool.lastMigration.at,
       },
       stickySize: pool.sticky.size,
-      budgetPoll: budgetPollState,
+      // Scrub on the way out: the stored reason comes from a thrown fetch/JSON error, which
+      // can embed a URL. The log path already scrubs; this closes the field-level gap.
+      budgetPoll: budgetPollState === null ? null : Object.assign({}, budgetPollState, {
+        reason: typeof budgetPollState.reason === 'string' ? scrub(budgetPollState.reason) : budgetPollState.reason,
+      }),
       // Which code is actually running: a deployment check cannot otherwise tell a stale
       // copy from the one just built.
       version: VERSION,
