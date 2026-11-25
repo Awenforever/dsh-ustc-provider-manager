@@ -985,3 +985,17 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 | 全部 key 取数失败时 reason 仍写 `no keys in snapshot` | 低 | 待办 | 区分 `rows-failed` 与 `no-keys` |
 
 单测 140/140；额度卡 35/35。冷启动实测：服务就绪时首轮 ok 用 0.08–0.6s（修复后首步退避 1s）。
+
+### 第二十三轮 audit23-burst（1 高危，裁决计高）v0.4.87
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **熔断不认时钟回拨**：`Date.now()-trippedAt` 为负恒判 blocked，且 `providerRetryAfterMs` 被回拨撑到 660s > 宿主上限 → 宿主直接放弃重试。实测回拨 600s 多阻塞 599924ms | **高**（与第 16 轮时钟回拨同族，按一致性计高） | 修 | `fuseElapsed()` 对负值返回 null（视为到期）；retryAfter 限幅到 `retryReportCapMs()` |
+| 探针在飞时其它请求 retryAfter 被夹成 **1ms** → 宿主 1 次重试用尽，8 并发实测 1 OK / 7 LB_TRIPPED | 中 | 修 | blocked 且探针在飞时改报 `min(probeLeaseMs, 5s)` |
+| `MISSING_CREDENTIAL` 计入全局熔断（key 已 rest 60s，重复惩罚）；补上 secret 后 fuse 仍 tripped | 中 | 修 | 排除该码，不再喂熔断计数 |
+| 探针遇 `STORE_NOT_READY` 走非中性分支，重新烧一个冷却 | 低 | 修 | 加入中性列表（只释放租约） |
+| 429 风暴不触发熔断（保护由 key 冷却承担） | 说明 | 不修 | 记录为设计取舍 |
+
+plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 trip、strikes 0；恢复后首请求 16/16 OK；真故障 5×500 精确 trip（ra=59973，0 上游）。
+
+**第二十三轮判定：1 个高危 -> 连续无高危 0/3**

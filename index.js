@@ -238,6 +238,7 @@ export function apply(ctx, config = {}) {
   if (ctx && typeof ctx === 'object' && '__exposePool' in ctx) {
     ctx.__poolForTest = pool
     ctx.__refreshBudgetsForTest = () => refreshBudgets()
+    ctx.__forceFuseTrippedAt = (value) => { fuse.trippedAt = value }
     ctx.__resetFuseForTest = () => {
       fuse.stage = 'pass'
       fuse.failures = 0
@@ -253,8 +254,23 @@ export function apply(ctx, config = {}) {
   fuse.cooldownMs = Number.isFinite(config.fuseCooldownMs) && config.fuseCooldownMs >= 0 ? config.fuseCooldownMs : 60_000
   fuse.probeLeaseMs = Number.isFinite(config.fuseProbeLeaseMs) && config.fuseProbeLeaseMs > 0 ? config.fuseProbeLeaseMs : 120_000
 
+  /**
+   * Elapsed time since the trip, or null when the clock moved backwards.
+   *
+   * A negative elapsed value used to read as "still cooling": a 600s rollback blocked the
+   * pool for 600 extra seconds and reported a retry delay far past the host's cap, so the
+   * host dropped the retry instead of waiting.
+   */
+  function fuseElapsed(now = Date.now()) {
+    if (fuse.trippedAt === 0) return null
+    const elapsed = now - fuse.trippedAt
+    return elapsed >= 0 ? elapsed : null
+  }
+
   function fuseBlocked() {
-    return fuse.trippedAt !== 0 && Date.now() - fuse.trippedAt < fuse.cooldownMs
+    const elapsed = fuseElapsed()
+    // Unknown (backwards clock) counts as expired: a broken clock must not hold the pool shut.
+    return elapsed !== null && elapsed < fuse.cooldownMs
   }
 
   /** pass | blocked | armed (cooldown over, probe not yet taken) | probe */
@@ -277,7 +293,8 @@ export function apply(ctx, config = {}) {
       fuse.probeAt = 0
       fuse.probeGeneration += 1
     }
-    if (now - fuse.trippedAt < fuse.cooldownMs) return { kind: 'blocked' }
+    const elapsed = fuseElapsed(now)
+    if (elapsed !== null && elapsed < fuse.cooldownMs) return { kind: 'blocked' }
     if (fuse.probeAt !== 0) return { kind: 'blocked' }
     fuse.probeAt = now
     return { kind: 'probe', token: fuse.probeGeneration }
@@ -578,9 +595,12 @@ export function apply(ctx, config = {}) {
     try {
     if (fuseBlocked()) {
       note({ kind: 'fuse-blocked', failures: fuse.failures })
+      // Clamp to what the host will honour: a delay above its cap makes it drop the retry
+      // entirely, which is worse than a short one.
+      const wait = Math.max(1, Math.min((fuse.trippedAt + fuse.cooldownMs) - Date.now(), retryReportCapMs()))
       throw new UpstreamError('号池熔断中：连续失败 ' + fuse.failures + ' 次，稍后自动恢复', {
         code: 'LB_TRIPPED',
-        failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: Math.max(1, (fuse.trippedAt + fuse.cooldownMs) - Date.now()) },
+        failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: wait },
       })
     }
     const signal = options.signal
@@ -654,9 +674,15 @@ export function apply(ctx, config = {}) {
         if (gate.kind === 'blocked') {
           pool.release(key.id)
           note({ kind: 'fuse-blocked', failures: fuse.failures })
+          // If the cooldown is already over, the block is the probe's lease. Reporting 1ms
+          // made the host retry immediately into the still-open breaker and spend its only
+          // retry; tell it how long the probe may take.
+          const cooling = Math.max(0, (fuse.trippedAt + fuse.cooldownMs) - Date.now())
+          const lease = fuse.probeAt !== 0 ? Math.min(fuse.probeLeaseMs, 5_000) : 0
+          const wait = Math.max(1, Math.min(Math.max(cooling, lease), retryReportCapMs()))
           throw new UpstreamError('号池熔断中：连续失败 ' + fuse.failures + ' 次，稍后自动恢复', {
             code: 'LB_TRIPPED',
-            failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: Math.max(1, (fuse.trippedAt + fuse.cooldownMs) - Date.now()) },
+            failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: wait },
           })
         }
         if (gate.kind === 'probe') note({ kind: 'fuse-probe', failures: fuse.failures })
@@ -846,7 +872,10 @@ export function apply(ctx, config = {}) {
     // the fuse during the 0.6-2.8s window the credential store needs.
     // Not merely "don't count it as a code": the counter itself must not move, or five
     // requests during the credential store's startup window trip the breaker.
-    if (lastError !== null && lastError.code !== 'STORE_NOT_READY') recordFailure(lastError.code)
+    // MISSING_CREDENTIAL already rests the key for 60s; counting it again opens the global
+    // breaker, and fixing the secret then leaves the pool tripped.
+    const globalFault = lastError !== null && lastError.code !== 'STORE_NOT_READY' && lastError.code !== 'MISSING_CREDENTIAL'
+    if (globalFault) recordFailure(lastError.code)
     else if (lastError === null) recordFailure(null)
     const failure = lastError && lastError.failure ? lastError.failure : null
     const safeMessage = scrub(String(lastError && lastError.message || 'all attempts failed'))
@@ -860,7 +889,11 @@ export function apply(ctx, config = {}) {
         if (gate !== null && gate.kind === 'probe') {
           const code = lastError && lastError.code
           // Cancellation and a rejected request say nothing about pool health.
-          if (lastError === null || code === 'ABORTED' || code === 'INVALID_REQUEST' || code === 'CONTEXT_WINDOW_EXCEEDED') {
+          // A startup race says nothing about pool health either: re-arming the cooldown
+          // because the credential store was not up yet would punish the whole pool.
+          const neutral = lastError === null || code === 'ABORTED' || code === 'INVALID_REQUEST'
+            || code === 'CONTEXT_WINDOW_EXCEEDED' || code === 'STORE_NOT_READY'
+          if (neutral) {
             // Only the current lease holder may release it: a stale probe must not clear
             // the probe that replaced it.
             if (gate.token === fuse.probeGeneration) fuse.probeAt = 0

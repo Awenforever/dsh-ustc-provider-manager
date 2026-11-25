@@ -1831,3 +1831,44 @@ test('store-not-ready failures do not trip the breaker', async (t) => {
     ctx.get = realGet
   }
 })
+
+test('a backwards clock does not extend the breaker', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-fz': { displayName: 'fz', baseURL: 'https://fz.test/', apiKeyEnv: 'USTC_FZ_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_FZ_API_KEY', 'sk-fz')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/')) return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'fz', label: 'fz', credential: 'USTC_FZ_API_KEY' }], managed: true, fuseThreshold: 2, fuseCooldownMs: 60_000 })
+    const adapter = ctx.adapters.get('ustc-lb')
+    for (let i = 0; i < 2; i++) {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'fz-' + i })) { /* drain */ } } catch { /* expected */ }
+    }
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const read = async () => {
+      const out = { body: null }
+      await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+        { writeHead() {}, end(text) { out.body = JSON.parse(text) }, on() {} })
+      return out.body
+    }
+    assert.equal((await read()).fuse.stage, 'blocked', 'two failures at threshold 2 must trip')
+    // Move the trip timestamp into the future: that is what a rolled-back clock looks like.
+    const pool = ctx.__poolForTest
+    ctx.__forceFuseTrippedAt(Date.now() + 600_000)
+    assert.equal((await read()).fuse.stage, 'armed',
+      'a trip time in the future must count as expired, not as still cooling')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let outcome = 'served'
+    try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'fz-probe' })) { /* drain */ } } catch (error) { outcome = error.code }
+    assert.notEqual(outcome, 'LB_TRIPPED', 'the pool must not stay shut on a broken clock')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
