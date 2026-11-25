@@ -1364,7 +1364,7 @@ async function syncProviderRow(action) {
    * wins the 2s package.json.lock makes the other time out — losing the withdrawal would
    * leave a colliding provider row behind for the whole session.
    */
-  async function adoptOrphans() {
+  async function adoptOrphans(shouldStop = null) {
     const editor = await waitForService('configEditor')
     if (editor === null) {
       note({ kind: 'orphans-skipped', reason: 'no-config-editor' })
@@ -1377,7 +1377,7 @@ async function syncProviderRow(action) {
       note({ kind: 'orphans-skipped', reason: 'no-credentials' })
       return
     }
-    const adopted = await adoptStrandedRefs(store)
+    const adopted = await adoptStrandedRefs(store, shouldStop)
     if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
   }
 
@@ -1404,7 +1404,7 @@ async function syncProviderRow(action) {
   }
 
   /** Adopt refs a previous process left mid-add, so they are visible after a restart. */
-  async function adoptStrandedRefs(store) {
+  async function adoptStrandedRefs(store, shouldStop = null) {
     const entry = ctx.fiber && ctx.fiber.entry
     const editor = ctx.get('configEditor')
     if (entry === undefined || editor === undefined) return 0
@@ -1418,6 +1418,7 @@ async function syncProviderRow(action) {
     let adopted = 0
     let unverified = 0
     for (const ref of pending) {
+      if (typeof shouldStop === 'function' && shouldStop() === true) break
       if (referenced.has(ref)) continue
       let described = null
       try {
@@ -1554,13 +1555,20 @@ async function syncProviderRow(action) {
       settled = true
       try {
         registration = ctx.llm.registerAdapter([PROVIDER], adapter)
-        note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
+        note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
       } catch (error) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
       // Advertise keys that predate the provider rows, now that registration is done.
-      void backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
-      void adoptOrphans().catch(() => { /* adoption is best effort */ })
+    void (async () => {
+      // Serial: both need the config editor's file lock, and a 4-8s edit makes a same-tick
+      // start fail silently on one side.
+      await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
+      if (cancelled) return
+      await adoptOrphans(() => cancelled).catch((error) => {
+        note({ kind: 'orphans-skipped', reason: String(error && error.message || error).slice(0, 120) })
+      })
+    })()
       return () => {
         cancelled = true
         try { registration?.replace?.([]) } catch {}
@@ -1579,7 +1587,19 @@ async function syncProviderRow(action) {
       {
         // Re-run discovery now that the editor is readable: the apply-time pass may have
         // seen nothing and configuring an empty pool kills every request with NO_KEY.
-        const lateKeys = resolveKeys(editor)
+        let lateKeys = null
+        try {
+          lateKeys = resolveKeys(editor)
+        } catch (error) {
+          // A failed read is not an empty profile. If providers are declared but discovery
+          // threw, registering an empty pool would answer every request with NO_KEY.
+          const declared = declaredProviderRefs()
+          if (declared.size > 0) {
+            note({ kind: 'keys-discovery-failed', reason: String(error && error.message || error).slice(0, 120) })
+            return
+          }
+          lateKeys = []
+        }
         if (lateKeys.length !== pool.keys.length || lateKeys.length > 0) {
           pool.configure(lateKeys)
           if (lateKeys.length > 0) note({ kind: 'keys-resolved-late', count: lateKeys.length })
@@ -1608,7 +1628,11 @@ async function syncProviderRow(action) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
       // Only now: this edits the same config file the withdrawal just wrote.
-      void backfillProviderRows().catch(() => { /* advertising is best-effort */ })
+      void (async () => {
+      // Serial: backfill and adoption both need the config editor's file lock.
+      await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
+      await adoptOrphans(() => cancelled).catch(() => { /* adoption is best effort */ })
+    })()
     }
     void settle().catch(() => { /* logged above */ })
     return () => {

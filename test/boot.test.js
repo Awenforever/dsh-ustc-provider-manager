@@ -1745,3 +1745,28 @@ test('a request during the credential store start-up does not cool the key', asy
   ctx.get = realGet
   ctx.credentials = realStore
 })
+
+test('the slow path adopts stranded refs too', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  // A stranded credential from a crashed add, plus a provider row that forces the slow
+  // path (the fast path is skipped when a reserved row must be withdrawn first).
+  ctx.credentials.set('USTC_POOL_STRAY_API_KEY', 'sk-stray-secret')
+  rows[0].override.providers['ustc-lb'] = { displayName: 'lb', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_POOL_LB_API_KEY' }
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: { pendingRefs: ['USTC_POOL_STRAY_API_KEY'] } } } }
+  apply(ctx, { keys: [], managed: true })
+  const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  let orphans = []
+  for (let i = 0; i < 80; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const captured = { body: null }
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    orphans = captured.body.orphans
+    if (orphans.length > 0) break
+  }
+  assert.ok(orphans.includes('USTC_POOL_STRAY_API_KEY'),
+    'a stranded credential must be adopted on the settle path too, got ' + JSON.stringify(orphans))
+})

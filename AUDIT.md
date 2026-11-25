@@ -916,3 +916,20 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 单测 132 -> **136**；额度卡 34/34。VM 实测：version 0.4.79、selftest 6/6、quota 3/3 ok、budget ok、三 key fresh。
 
 **第二十轮判定：1 个高危 -> 连续无高危 0/3**（20 轮里 17 轮有高危）
+
+### 第二十一轮（无高危）v0.4.81
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **settle 路径从不调用 `adoptOrphans()`**（0.4.79 重构时只留快路径）→ 残留 pendingRefs 永不收养，`/state.orphans` 恒空，同名 Key 永久 `credential-name-in-use` | 中高 | 修 | settle 注册后串行 `await backfill → await adoptOrphans`；新增用例走慢路径断言孤儿出现，删掉该调用即红（4.1s 超时红） |
+| 快路径同 tick 启动回填与收养，两个 `editor.edit` 争 2s 锁必有一方静默失败 | 中低 | 修 | 两条路径都改为串行（回填 → 收养） |
+| 重发现抛错被吞成 `[]` → 仍 configure 空池并注册 → 全部请求 NO_KEY | 中 | 修 | 区分「读失败」与「确实为空」：有声明行时记 `keys-discovery-failed` 且不注册 |
+| settle 回填未传 `() => cancelled` → dispose 后旧实例继续写 provider 行（幽灵行） | 中低 | 修 | 慢路径已传；收养同样接受 shouldStop 并在每个 await 后检查 |
+| `registered` 日志用 apply 期 `keys.length`，settle 重发现后仍报 0（日志说谎） | 低 | 修 | 改 `pool.keys.length` |
+| 额度卡 `keyRef` 两处赋 null 后 51/51 仍全绿；`configured:false` 清除分支是竞态假绿 | 中（测试） | 待办 | 需 createReader 级用例与 pendingRefs 轮询断言 |
+| keyRef 缺失时 fail-open（旧版额度卡会把别人的额度记到本 key） | 中 | 待办 | 用 pluginVersion 门禁，缺失按「无数据」 |
+| STORE_NOT_READY 只保护前 2 次，第 3 次单 key 池仍 strike 冷却 60s | 中 | 待办 | strike/recordFailure 排除该码 |
+
+单测 136 -> **137**。三份审计（settle 顺序 / 守卫有效性 / 新代码对抗）均未报高危；边界内最高为中高。
+
+**第二十一轮判定：0 个高危 -> 连续无高危 1/3**
