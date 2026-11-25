@@ -805,3 +805,20 @@ D 维（时钟）**全绿**：正常→rpm 拒绝；回拨 1s/600s→`recentHits
 单测 127 -> **128**。
 
 **第十八轮判定：2 个高危（matrix-a LAN 1 + matrix-b 冷启动 1）-> 连续无高危 0/3**
+
+## 第十九轮（0.4.73 起）
+
+第十八轮修的两个高危都在 VM 上做了真机验证：
+
+- **LAN 绑定**：两侧 guard 改为按 socket peer 判定本机网卡地址；额度卡侧 origin 改候选链。
+- **冷启动 configEditor 竞态**：注册/收养/回填全部等 `waitForService(configEditor)`，editor 已就绪时走同步快路径。
+
+VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` 为空，三把 key `fresh`，`budget_ok=True keys=3`。
+
+本轮审计角度：LAN×后端×额度源交叉格、真实冷启动时序、第十八轮修复的守卫复核。
+
+### 守卫补记：一条被我自己否掉的测试
+
+为「tokenworks 失败行不得遮蔽自身健康行」写了一条 `createReader` 级用例，但**构造回 bug 后仍然绿**——
+说明它没有测到那条分支（`discoverProvidersFromRows` 的去重先一步决定了结果）。已删除，避免假保护。
+该项仍留在待办里，标注「实现存在、无有效守卫」。
