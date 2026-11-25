@@ -1210,3 +1210,18 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 补上该字段后探针立即正确：`providers=1 ok=true callsFirst=2 callsAfterSecond=2`——两次 snapshot 共 2 次上游调用，第二次命中缓存。
 
 据此新增用例「the snapshot cache answers a second poll inside the TTL」，把空分支还原后**立即变红**。额度卡 40/40。
+
+### 第二十八轮 audit28-adjacent（1 高危，全修）v0.4.99 / 额度卡 1.3.27
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **1.3.26 停用过滤调用了 `quota.js` 里未导出的 `pickEffectiveConfig`** → 停用任意一把 Key 即 `ReferenceError` → snapshot 500 → 号池 `quota-500`、墙/迁移/降级全失效；有 tokenworks 时自身 key 行全丢 | **高** | 修 | 导出该 helper 并 import；新增用例用**真实行形状 + 停用 key**，去掉导出即红（额度卡 41/41） |
+| `trustedHosts` 归一化去了括号，但比较处用带括号的 host → IPv6 三写法全 403 | 中低 | 修 | 比较时也用 `bareAddress(host)` |
+| `queueDeadline` 用 `Date.now()` 而排队用单调 `elapsed` → 排队中回拨 600s 预算复位（实测 1272ms vs 711ms） | 中低 | 修 | deadline 改用单调时刻 |
+| blocked 归集早于 keyRef 校验 → 明确写着**别人凭据**的行也能封本 key | 中低 | 修 | 仅当行未命名凭据或命名的是本 key 时才归集 blocked |
+
+号池四项改动主路径全部成立：请求级预算 1254ms→711ms（queueTimeout 700）、首步退避 1/2/4s、blocked 前移三态正确、缓存只打一次上游。
+
+单测 149/149；额度卡 41/41。
+
+**第二十八轮判定：1 个高危 -> 连续无高危 0/3**

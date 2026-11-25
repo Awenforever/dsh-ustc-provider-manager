@@ -600,7 +600,8 @@ export function apply(ctx, config = {}) {
   async function* streamImpl(options) {
     // The queue budget belongs to the request: waiting on key A then key B must not
     // restart the clock and multiply the total wait by the pool size.
-    const queueDeadline = Date.now() + queueTimeoutMs
+    // Monotonic like the wait itself: a wall-clock deadline is stretched by a rollback.
+    const queueDeadline = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function' ? performance.now() : Date.now()) + queueTimeoutMs
     let gate = null
     let succeeded = false
     let lastError = null
@@ -1028,9 +1029,10 @@ export function apply(ctx, config = {}) {
         // malformed field) must not be applied to this key. Applying a stranger's numbers
         // either invents a wall or hides a real one.
         const reportedRef = typeof entry.keyRef === 'string' && entry.keyRef !== '' ? entry.keyRef : null
-        // A blocked verdict is independent of the quota numbers, so record it before
-        // deciding whether the numbers are usable.
-        if (entry.ok === true && typeof entry.blocked === 'boolean') {
+        // A blocked verdict is independent of the quota numbers -- but a row that names a
+        // DIFFERENT credential describes another key, so it must not ban this one.
+        const otherCredential = typeof entry.keyRef === 'string' && entry.keyRef !== '' && typeof target.credential === 'string' && entry.keyRef !== target.credential
+        if (!otherCredential && entry.ok === true && typeof entry.blocked === 'boolean') {
           idsWithBlockedFlag.add(id)
           if (entry.blocked === true) blockedIds.add(id)
         }
@@ -2262,7 +2264,7 @@ async function syncProviderRow(action) {
     const host = hostNameOf(request.headers.host)
     const bareHost = bareAddress(host)
     const addresses = ownAddresses()
-    const hostIsOurs = (host !== '' && (LOOPBACK_HOSTS.has(host) || trustedHosts.has(host)))
+    const hostIsOurs = (host !== '' && (LOOPBACK_HOSTS.has(host) || trustedHosts.has(host) || trustedHosts.has(bareAddress(host))))
       || (bareHost !== '' && addresses.has(bareHost))
     if (!hostIsOurs) return 'untrusted-host'
     // A Host header is caller-controlled, so the socket peer decides whether this is a
