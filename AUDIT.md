@@ -645,3 +645,16 @@ VM 复核：selftest 6/6、tooltest second=stop、budgetPoll ok keys=2。
 | 读路径无超时，路由挂起时永远「加载中…」；`budgetPoll.ok===null` 时表头说「可用」 | 低 | 待办 | 加 AbortSignal 超时；ok!==true 按未知表述 |
 
 单测 107 -> **115**（渲染测试从 1 条假覆盖扩到 9 条真实用例）。审计用真 React 18.3.1/19.1.1 跑 56 组形状、10 条交互路径，未发现渲染异常。
+
+### 第十六轮 r16-adversarial（1 高危，2 中高）v0.4.64
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **时钟回拨导致准入直接拒绝**：`admitWithWait` 内第三处 rpm 过滤仍缺 `at<=now`（我上轮声称「三处共用」，实际只改一处） | **高** | 修 | 三处统一用 `recentHitsOf`；新增用例「回拨 600s + 60 条未来时间戳 → 请求仍 served 且到达上游」，未修时红 |
+| `credentials.set` 失败仍留 pending，重启后被 adopt 成孤儿并获得覆盖权 | 中高 | 修 | set 失败即清 pending；adopt 前要求 `describe(ref).configured===true`，否则清掉且不报 |
+| pending 写在 set 之前 + 锁是 apply 级 → 重启窗口内并发 add 会留下错误 secret | 中高 | 待办 | 需把锁提升到模块级并把 pending 并入同一次 edit |
+| 渲染测试未覆盖数据分支（0.4.62 时） | 中（测试） | 已在 0.4.63 修 | 组件 `static` 入口 + 9 条真实数据用例 |
+
+单测 115 -> **119**。审计证据脚本 `%TEMP%\r16-adv\{e1-clock,e2-pending,e3-proto,e4-ui2,e5-cap}.mjs`。
+
+**第十六轮判定：1 个高危 -> 连续无高危 0/3**

@@ -1035,13 +1035,20 @@ test('a ref left mid-add by a crashed process is visible after restart', async (
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
-  // A previous process wrote this secret and died before committing the key.
+  // A previous process wrote this secret and died before committing the key, so the
+  // credential really exists in the store.
+  ctx.credentials.set('USTC_POOL_GHOST_API_KEY', 'sk-ghost-secret')
   ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: { pendingRefs: ['USTC_POOL_GHOST_API_KEY'] } } } }
   apply(ctx, { keys: [], managed: true })
   const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
   const captured = { body: null }
-  await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
-    { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+  // Adoption is async; give it a few ticks.
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    if (captured.body.orphans.length > 0) break
+  }
   assert.ok(captured.body.orphans.includes('USTC_POOL_GHOST_API_KEY'),
     'a stranded credential must be visible after a restart: ' + JSON.stringify(captured.body.orphans))
 })
@@ -1176,4 +1183,55 @@ test('a second apply does not rewrite the provider row', async (t) => {
   await new Promise((resolve) => setTimeout(resolve, 60))
   assert.ok(before > 0, 'the first apply should have written something')
   assert.equal(edits, before, 'an unchanged row must not be written again: ' + edits + ' vs ' + before)
+})
+
+test('a clock rollback does not fake a rate limit', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-clk': { displayName: 'clk', baseURL: 'https://clk.test/', apiKeyEnv: 'USTC_CLK_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_CLK_API_KEY', 'sk-clk')
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/plugins/')) return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    calls += 1
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'clk', label: 'clk', credential: 'USTC_CLK_API_KEY' }], managed: true, rpm: 60 })
+    const pool = ctx.__poolForTest
+    pool.keys[0].rpmHits = []
+    // Simulate a clock that jumped backwards: every recorded hit is in the future.
+    const future = Date.now() + 600_000
+    for (let i = 0; i < 60; i++) pool.keys[0].rpmHits.push(future - i)
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let outcome = 'served'
+    try {
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'clk-1' })) { /* drain */ }
+    } catch (error) { outcome = String(error && (error.code || error.message) || error) }
+    assert.equal(outcome, 'served', 'a future timestamp must not count as a recent request, got ' + outcome)
+    assert.ok(calls > 0, 'the request must actually reach upstream')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('a pending ref with no credential is cleared, not reported', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  // A failed credential write leaves no secret behind: reporting it would grant this
+  // pool overwrite rights over a credential it never wrote.
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: { pendingRefs: ['USTC_POOL_PHANTOM_API_KEY'] } } } }
+  apply(ctx, { keys: [], managed: true })
+  const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  const captured = { body: null }
+  await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+    { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+  assert.deepEqual(captured.body.orphans, [], 'a ref with no stored credential is not an orphan')
 })

@@ -471,11 +471,10 @@ export function apply(ctx, config = {}) {
       .filter((key) => key.enabled)
       .map((key) => {
         const cooldown = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > now ? key.cooldownUntil - now : 0
-        // Only a key that is actually rate-limited has an rpm recovery time; a few
-        // recent hits are not a reason to give up before the deadline.
-        const recentHits = Array.isArray(key.rpmHits)
-          ? key.rpmHits.filter((at) => now - at < pool.limits.rpmWindowMs).length
-          : 0
+        // Only a key that is actually rate-limited has an rpm recovery time. The shared
+        // helper applies the same future-timestamp rule as hardBlock; this is the third
+        // copy of that rule and it had already drifted twice.
+        const recentHits = recentHitsOf(key, now)
         const rpmBlocked = recentHits >= (key.rpm ?? pool.limits.rpm)
         const rpmFree = rpmBlocked && key.rpmHits.length > 0
           ? Math.max(0, key.rpmHits[0] + pool.limits.rpmWindowMs - now)
@@ -1186,7 +1185,7 @@ async function syncProviderRow(action) {
   }
 
   /** Adopt refs a previous process left mid-add, so they are visible after a restart. */
-  function adoptStrandedRefs() {
+  async function adoptStrandedRefs() {
     const entry = ctx.fiber && ctx.fiber.entry
     const editor = ctx.get('configEditor')
     if (entry === undefined || editor === undefined) return 0
@@ -1198,8 +1197,20 @@ async function syncProviderRow(action) {
       if (typeof key.credential === 'string') referenced.add(key.credential)
     }
     let adopted = 0
+    const store = ctx.get('credentials')
     for (const ref of pending) {
       if (referenced.has(ref)) continue
+      // Only a ref the store actually holds is stranded. A ref left behind by a FAILED
+      // write must not be treated as ours: that would grant overwrite rights later.
+      let configured = false
+      try {
+        const described = store && typeof store.describe === 'function' ? await store.describe(ref) : null
+        configured = described === null || described.configured === true
+      } catch { configured = false }
+      if (!configured) {
+        await persistPendingRef(ref, 'clear').catch(() => false)
+        continue
+      }
       noteOrphan(ref)
       adopted += 1
     }
@@ -1296,10 +1307,13 @@ async function syncProviderRow(action) {
   ctx.effect(() => {
     // Refs a previous process left mid-add are invisible otherwise: the credential is
     // written but no key references it, and the in-memory set died with that process.
-    try {
-      const adopted = adoptStrandedRefs()
-      if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
-    } catch { /* adoption is best effort */ }
+    // Adoption consults the credential store, which is async.
+    void (async () => {
+      try {
+        const adopted = await adoptStrandedRefs()
+        if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
+      } catch { /* adoption is best effort */ }
+    })()
     // Backfill: keys added before the pool started advertising them still have no quota
     // data. Reconcile once per apply so an upgrade fixes them without user action.
     if (keys.length > 0) {
@@ -1952,14 +1966,25 @@ async function syncProviderRow(action) {
       }
       try {
         // Tag the ref before writing the secret: if this process dies before the config
-      // commit, the next start still knows the credential exists and can show it.
-      await persistPendingRef(ref, 'add')
-      await credentials.set(ref, body.secret.trim())
+        // commit, the next start still knows the credential exists and can show it.
+        await persistPendingRef(ref, 'add')
+        await credentials.set(ref, body.secret.trim())
       } catch (error) {
+        // Nothing was written, so the tag must not survive: a stale pending ref would make
+        // the next start treat someone else's credential as this pool's to overwrite.
+        await persistPendingRef(ref, 'clear').catch(() => false)
         json(response, { ok: false, reason: 'credential-write-failed: ' + scrub(String(error && error.message || error)).slice(0, 120) })
         return
       }
-      noteOrphan(ref)
+      try {
+        const stored = await credentials.resolve(ref)
+        const value = stored && typeof stored.value === 'string' ? stored.value : null
+        if (value !== body.secret.trim()) {
+          await persistPendingRef(ref, 'clear').catch(() => false)
+          json(response, { ok: false, reason: 'credential-write-mismatch' })
+          return
+        }
+      } catch { /* resolve is best effort; the key is still usable */ }
       const saved = await persistKeys((base) => base.concat([{ id, label, credential: ref }]))
       if (!saved.ok) {
         // Another writer may have won this ref between our set and our failed write;
