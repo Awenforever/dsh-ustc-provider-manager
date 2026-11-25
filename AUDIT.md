@@ -707,3 +707,17 @@ VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 | 「三处统一 recentHitsOf」不成立：hardBlock 仍是原始内联过滤（原文 1 处而非 0） | 低 | 修 | `recentHits` 移入 pool.js 导出，hardBlock 与 index 均调用；grep 原始实现现为 1（helper 自身） |
 
 单测 120 -> **122**。审计确认：`setBlocked` 对象映射无外部 Set 依赖；额度卡 1.3.9 合并满足 refreshBudgets 逐字段期望；`withTimeout` 定时器 unref 且不阻止退出。
+
+### 第十七轮 r17-ui（无高危，2 中）+ r17-notw（1 高危）v0.4.69 / 额度卡 1.3.11
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **LAN/tailnet 绑定时两个插件互取数全部 403**：双方都用 `web.getOrigin()`，而额度卡 guard 只认 loopback → 号池拿不到三窗口，墙/迁移/降级/封禁全失效；反向 `/keys` 也 403，只在号池里的 key 从卡片消失 | **高** | 修 | 两侧内部调用一律先走 `127.0.0.1`/`[::1]`，号池侧按候选依次尝试并缓存可用 origin |
+| add 成功/警告消息未打 `source:"write"`（我前一轮的替换没匹配真实文本，是死改动） | 中 | 修 | 按真实代码补 tag；新增 `test/render-live.test.js`（真 hooks 运行时、真 refresh 路径），去掉 tag 即变红 |
+| `setExtra` 未拷贝 `/state.version`，版本显示修复是死代码 | 低 | 修 | 补 `version: stateBody.version`；live 测试断言显示 v0.4.61 |
+| 表头用未过滤 `keys.length`，`[key,null]` 显示「2 把 Key · 1 把可用」 | 低 | 修 | 改用 `keyList.length` |
+| 额度卡 `poolKeysToRows` 不过滤 `enabled:false`，停用 key 仍每轮打上游 | 低 | 待办 | 跳过停用 key |
+
+单测 120 -> **124**（新增真 hooks 运行时渲染测试 3 条）。审计实测（无 tokenworks 形态）：add 55ms → provider 行 → 三窗口 3/30、30/70、24/100 全到账；时钟回拨 600s/1s 均成功；断网退避 10→20→40→60s 封顶；停用/删除一致。
+
+**第十七轮判定：1 个高危（r17-notw）-> 连续无高危 0/3**

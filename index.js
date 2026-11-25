@@ -842,6 +842,22 @@ export function apply(ctx, config = {}) {
   let budgetPollState = { at: 0, ok: null, reason: null, keys: 0 }
   let lastBudgetSignature = ''
 
+  let quotaOriginOk = null
+
+  /** Loopback candidates first, then whatever the host says it is bound to. */
+  function pickQuotaOrigin(web, port) {
+    if (quotaOriginOk !== null) return quotaOriginOk
+    const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
+    const candidates = [protocol + '://127.0.0.1:' + port, protocol + '://[::1]:' + port]
+    if (typeof web.getOrigin === 'function') {
+      try {
+        const origin = web.getOrigin()
+        if (typeof origin === 'string' && origin !== '') candidates.push(origin.replace(/\/$/, ''))
+      } catch { /* ignore */ }
+    }
+    return candidates
+  }
+
   async function refreshBudgets() {
     if (budgetFetchInFlight) return { skipped: 'in-flight' }
     const web = ctx.get('webServer')
@@ -849,28 +865,41 @@ export function apply(ctx, config = {}) {
     if (!Number.isFinite(port)) return { skipped: 'no-port' }
     // web.getOrigin() knows about TLS, IPv6 brackets and the real bind address; hand
     // building the URL from host+port breaks on "::1" and on a LAN bind.
-    const quotaOrigin = (() => {
-      if (typeof web.getOrigin === 'function') {
-        try {
-          const origin = web.getOrigin()
-          if (typeof origin === 'string' && origin !== '') return origin.replace(/\/$/, '')
-        } catch { /* fall through */ }
-      }
-      const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
-      const rawHost = typeof web.host === 'string' && web.host !== '' && web.host !== '0.0.0.0' ? web.host : '127.0.0.1'
-      const host = rawHost.includes(':') && !rawHost.startsWith('[') ? '[' + rawHost + ']' : rawHost
-      return protocol + '://' + host + ':' + port
-    })()
+    // Talk to the quota plugin over loopback. Its guard trusts only a loopback Host and
+    // peer, so using the bind origin (a LAN or tailnet address) made every poll 403 and
+    // silently disabled walls, migration and degradation on exactly the hosts that
+    // configured remote access.
+    const quotaOrigin = pickQuotaOrigin(web, port)
     budgetFetchInFlight = true
     const controller = new AbortController()
     // The quota plugin refreshes key info upstream; a cold snapshot can take many
     // seconds. Aborting too early turns every budget into "unknown".
     const timeout = setTimeout(() => controller.abort(), 25_000)
     try {
-      const response = await fetch(quotaOrigin + '/plugins/dsh-ustc-quota/snapshot', {
-        headers: { accept: 'application/json' },
-        signal: controller.signal,
-      })
+      let response = null
+      for (const origin of quotaOrigin) {
+        try {
+          const attempt = await fetch(origin + '/plugins/dsh-ustc-quota/snapshot', {
+            headers: { accept: 'application/json' },
+            signal: controller.signal,
+          })
+          if (attempt.ok || attempt.status !== 403) {
+            quotaOriginOk = origin
+            response = attempt
+            break
+          }
+          // A 403 means this origin is not trusted by the other plugin; try the next one.
+          response = attempt
+        } catch (error) {
+          if (controller.signal.aborted) throw error
+          response = null
+        }
+      }
+      if (response === null) {
+        const reason = 'quota-unreachable'
+        budgetPollState = { at: Date.now(), ok: false, reason, keys: 0 }
+        return { skipped: reason }
+      }
       if (!response.ok) {
         const reason = 'quota-' + response.status
         const changed = budgetPollState.ok !== false || budgetPollState.reason !== reason

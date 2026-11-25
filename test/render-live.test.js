@@ -1,0 +1,192 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import vm from 'node:vm'
+
+// The client captures h = React.createElement when the module loads, so the hooks must be
+// installed BEFORE the factory runs. A fake React with a noop setState only renders the
+// first frame — that is how three "coverage" tests in a row guarded nothing. This runtime
+// re-renders on state change and runs effects, so the real refresh path executes.
+const hookState = []
+const hookCleanups = new Map()
+let hookCursor = 0
+let hookDirty = false
+let hookEffects = []
+
+function installHooks(React) {
+  React.createElement = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) })
+  React.useState = (init) => {
+    const slot = hookCursor
+    hookCursor += 1
+    if (hookState[slot] === undefined) hookState[slot] = { value: init }
+    const store = hookState[slot]
+    const set = (next) => {
+      const value = typeof next === 'function' ? next(store.value) : next
+      if (value !== store.value) { store.value = value; hookDirty = true }
+    }
+    return [store.value, set]
+  }
+  React.useEffect = (fn, deps) => {
+    const slot = hookCursor
+    hookCursor += 1
+    const previous = hookState[slot]
+    const changed = previous === undefined || !deps || !previous.deps
+      || deps.length !== previous.deps.length || deps.some((dep, i) => dep !== previous.deps[i])
+    if (changed) {
+      hookState[slot] = { deps: deps || null }
+      hookEffects.push([slot, fn])
+    }
+  }
+  React.useMemo = (fn) => fn()
+  React.useCallback = (fn) => fn
+  React.useRef = (value) => {
+    const slot = hookCursor
+    hookCursor += 1
+    if (hookState[slot] === undefined) hookState[slot] = { current: value }
+    return hookState[slot]
+  }
+}
+
+function renderPass(component) {
+  hookCursor = 0
+  hookDirty = false
+  hookEffects = []
+  const tree = component({})
+  const effects = hookEffects
+  for (const [slot, fn] of effects) {
+    const cleanup = hookCleanups.get(slot)
+    if (typeof cleanup === 'function') { try { cleanup() } catch { /* ignore */ } }
+    hookCleanups.set(slot, fn())
+  }
+  return tree
+}
+
+function createRuntime(component) {
+  return {
+    flush() {
+      let tree = renderPass(component)
+      for (let guard = 0; hookDirty; guard += 1) {
+        if (guard > 50) throw new Error('render loop did not settle')
+        tree = renderPass(component)
+      }
+      return tree
+    },
+    dispose() {
+      for (const cleanup of hookCleanups.values()) {
+        if (typeof cleanup === 'function') { try { cleanup() } catch { /* ignore */ } }
+      }
+    },
+  }
+}
+
+function text(node, out = []) {
+  if (node === null || node === undefined || node === false) return out
+  if (Array.isArray(node)) { for (const item of node) text(item, out); return out }
+  if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
+  if (node.children) for (const child of node.children) text(child, out)
+  return out
+}
+
+function collect(node) {
+  if (!node || typeof node !== 'object') return []
+  if (Array.isArray(node)) return node.flatMap(collect)
+  return [node, ...(node.children || []).flatMap(collect)]
+}
+
+function mount(options) {
+  const React = {}
+  installHooks(React)
+  let section = null
+  const calls = []
+  const state = options.state || {}
+  let keys = options.keys || []
+  const fetchImpl = async (url, init) => {
+    const target = String(url)
+    const method = (init && init.method) || 'GET'
+    calls.push({ url: target, method })
+    const body = method === 'POST'
+      ? options.add
+      : (target.endsWith('/state') ? state : { keys })
+    if (method === 'POST' && options.add && options.add.ok === true) keys = keys.concat([{ id: options.add.id }])
+    return { ok: true, status: 200, json: async () => body }
+  }
+  const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  let factory = null
+  const sandbox = {
+    window: { __ModuleLoader__: { load({ factory: fn }) { factory = fn } } },
+    React,
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    fetch: fetchImpl,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    confirm: () => true,
+    setTimeout,
+    clearTimeout,
+  }
+  vm.runInNewContext(source, sandbox)
+  assert.ok(factory, 'the module factory must register')
+  const plugin = factory((name) => (name === 'react' ? React : {}))
+  plugin.apply({ slots: { inject: (_name, fn) => fn(), register: (_meta, component) => { section = component } } })
+  const runtime = createRuntime((props) => section(props))
+  return { runtime, calls, render: () => runtime.flush(), dispose: () => runtime.dispose() }
+}
+
+async function settle(runtime, rounds = 15) {
+  for (let i = 0; i < rounds; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    runtime.flush()
+  }
+}
+
+async function submitAdd(app) {
+  // Fill the form the way the operator does: the component reads label/secret from state
+  // set by these onChange handlers, so poking state directly would test nothing.
+  const inputs = collect(app.render()).filter((node) => node && node.type === 'input' && node.props && typeof node.props.onChange === 'function')
+  assert.equal(inputs.length, 2, 'the form must render a name and a secret field')
+  inputs[0].props.onChange({ target: { value: 'alice' } })
+  app.render()
+  const refreshed = collect(app.render()).filter((node) => node && node.type === 'input' && node.props && typeof node.props.onChange === 'function')
+  refreshed[1].props.onChange({ target: { value: 'sk-alice-secret' } })
+  app.render()
+  const form = collect(app.render()).find((node) => node && node.type === 'form' && node.props && typeof node.props.onSubmit === 'function')
+  assert.ok(form, 'the add form must render')
+  await form.props.onSubmit({ preventDefault() {} })
+  await settle(app.runtime)
+  return text(app.render()).join(' ')
+}
+
+test('the refresh that follows a successful add does not erase the message', async () => {
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.4.69' }
+  const app = mount({ state, add: { ok: true, id: 'alice', ref: 'USTC_POOL_ALICE_API_KEY' } })
+  try {
+    await settle(app.runtime)
+    const shown = await submitAdd(app)
+    assert.match(shown, /已添加/, 'the add result must still be on screen: ' + shown.slice(0, 240))
+  } finally {
+    app.dispose()
+  }
+})
+
+test('a quota warning survives the refresh that follows it', async () => {
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.4.69' }
+  const app = mount({ state, add: { ok: true, id: 'bob', ref: 'USTC_POOL_BOB_API_KEY', warning: 'quota-unavailable: provider-id-reserved' } })
+  try {
+    await settle(app.runtime)
+    const shown = await submitAdd(app)
+    assert.match(shown, /额度数据不可用/, 'the warning must survive the refresh: ' + shown.slice(0, 240))
+  } finally {
+    app.dispose()
+  }
+})
+
+test('the header shows the version the host reports', async () => {
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.4.61' }
+  const app = mount({ state })
+  try {
+    await settle(app.runtime)
+    const shown = text(app.render()).join(' ')
+    assert.match(shown, /v0[.]4[.]61/, 'the host version must reach the header: ' + shown.slice(0, 200))
+  } finally {
+    app.dispose()
+  }
+})

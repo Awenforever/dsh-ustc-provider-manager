@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.68';
+    const VERSION = '0.4.69';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -203,6 +203,9 @@ window.__ModuleLoader__.load({
             migration: stateBody.migration || null,
             stickySize: stateBody.stickySize ?? null,
             budgetPoll: stateBody.budgetPoll || null,
+            // The version the HOST is running: /state.version is the only way to notice a
+            // client/host drift after a partial deploy.
+            version: typeof stateBody.version === 'string' ? stateBody.version : null,
             // Without this the orphans section renders nothing and a stranded secret stays
             // invisible, which is the whole reason it exists.
             orphans: Array.isArray(stateBody.orphans) ? stateBody.orphans : [],
@@ -248,9 +251,11 @@ window.__ModuleLoader__.load({
           // Echo what the user typed (the server may normalise or truncate the label).
           const saved = (Array.isArray(body.keys) ? body.keys : []).find((entry) => entry && entry.id === body.id)
           const added = (saved && saved.label) || body.id
+          // source:'write' keeps this on screen: the refresh that follows a successful
+          // add would otherwise clear it before it is ever painted.
           setMessage(body.warning
-            ? { kind: 'warn', text: '已添加 ' + added + '，但额度数据不可用（' + failText(body.warning) + '）：撞墙防护暂不生效' }
-            : { kind: 'ok', text: '已添加 ' + added + '（凭据 ' + body.ref + '）' });
+            ? { kind: 'warn', source: 'write', text: '已添加 ' + added + '，但额度数据不可用：' + failText(body.warning) }
+            : { kind: 'ok', source: 'write', text: '已添加 ' + added + '（凭据 ' + body.ref + '）' });
           await refresh();
         } catch (error) {
           setMessage({ kind: 'err', source: 'write', text: '添加失败：' + failText(error.reason) });
@@ -386,7 +391,9 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       return h('div', { style: STYLE.root },
         h('div', { style: STYLE.row },
           h('span', { style: { fontWeight: 600 } }, 'USTC 号池'),
-          h('span', { style: STYLE.hint }, 'v' + ((extra && typeof extra.version === 'string' && extra.version !== '') ? extra.version + (extra.version === VERSION ? '' : '（界面 ' + VERSION + '）') : VERSION) + ' · ' + (keys === null ? (readFailed ? '读取失败' : '加载中…') : keys.length + ' 把 Key')
+          h('span', { style: STYLE.hint }, (extra && typeof extra.version === 'string' && extra.version !== ''
+        ? 'v' + extra.version + (extra.version === VERSION ? '' : '（界面 ' + VERSION + '）')
+        : 'v' + VERSION) + ' · ' + (keys === null ? (readFailed ? '读取失败' : '加载中…') : keyList.length + ' 把 Key')
             + (keys !== null ? ' · ' + availability : '')
             + (extra && Number.isFinite(extra.stickySize) ? ' · 粘性 ' + extra.stickySize : ''))),
         h('div', { style: STYLE.hint }, 'Key 保存在本机凭据服务，界面与日志都不显示明文。号池按并发与额度自动挑选，撞墙前自动迁移。'),
