@@ -26,7 +26,7 @@ if (clientVersion !== version) fail('client.js says ' + clientVersion + ', packa
 
 // 2. install instructions must not pin another release -----------------------------
 // The tarball name itself is a pin, so pkg-<version>.tgz counts.
-const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8')
+const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n')
 const name = pkg.name
 const pinPatterns = [
   new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '@v?([0-9]+\\.[0-9]+\\.[0-9]+)', 'g'),
@@ -107,6 +107,24 @@ if (packed !== null) {
   notes.push('entries=' + packed.entryCount + ' unpackedBytes=' + packed.unpackedSize)
 }
 
+// 5. README claims about the archive must match the archive ---------------------------
+if (packed !== null) {
+  const shipped = packed.files.map((file) => file.path)
+  // The list wraps across lines and ends at an em dash or a full stop.
+  const claim = /archive contains([\s\S]{0,600}?)(?:—|no tests|\.\s*\n)/i.exec(readme)
+  if (claim !== null) {
+    for (const raw of claim[1].split(/,|\band\b/)) {
+      const name = raw.replace(/[`\u2018\u2019\u300c\u300d\s]/g, '').replace(/\.$/, '')
+      if (name === '' || name.endsWith('no tests')) continue
+      if (name.includes('*')) {
+        const prefix = name.slice(0, name.indexOf('*'))
+        if (!shipped.some((file) => file.startsWith(prefix))) fail('README says the archive contains ' + name + ' but nothing matches')
+        continue
+      }
+      if (!shipped.includes(name)) fail('README says the archive contains ' + name + ' but it does not')
+    }
+  }
+}
 if (failures.length > 0) {
   console.error('preflight failed (' + failures.length + '):')
   for (const line of failures) console.error('  - ' + line)

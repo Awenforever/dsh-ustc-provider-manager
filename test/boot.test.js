@@ -1939,3 +1939,35 @@ test('the published /keys shape is what the quota plugin reads', async (t) => {
   }
   assert.equal(key.credential, 'USTC_SHAPE_API_KEY', 'the consumer matches profile rows by this ref')
 })
+
+test('the published /state carries what the panel and quota card read', async (t) => {
+  // Two consumers read this endpoint: the settings panel and dsh-ustc-quota (which
+  // colours key names by window). Nothing pinned the shape, so a rename would only show
+  // up as a blank or colourless card.
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_SHAPE2_API_KEY', 'sk-shape2')
+  apply(ctx, { keys: [{ id: 'shape2', label: 'shape2', credential: 'USTC_SHAPE2_API_KEY', enabled: true }], managed: true })
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  const body = await new Promise((resolve) => {
+    const chunks = []
+    route.handler(
+      { method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state',
+        headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, write(chunk) { chunks.push(String(chunk)) }, end(chunk) { if (chunk) chunks.push(String(chunk)); resolve(JSON.parse(chunks.join(''))) }, on() {} },
+    )
+  })
+  for (const field of ['provider', 'keys', 'fuse', 'stickySize', 'version']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(body, field), 'consumers read ' + field + '; /state must publish it')
+  }
+  const key = body.keys.find((entry) => entry.id === 'shape2')
+  assert.ok(key, 'the key must be listed')
+  for (const field of ['id', 'label', 'enabled', 'windows', 'hardBlocked', 'softBlocked', 'budgetFreshness']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(key, field), 'a consumer reads ' + field + '; /state must publish it')
+  }
+  // An empty object is legitimate before any budget arrives; a non-object is not.
+  assert.equal(typeof key.windows, 'object', 'the card reads windows as an object')
+  assert.notEqual(key.windows, null, 'the card reads windows as an object')
+})

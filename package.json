@@ -1,6 +1,6 @@
 {
   "name": "dsh-ustc-provider-manager",
-  "version": "0.4.103",
+  "version": "0.4.104",
   "private": false,
   "type": "module",
   "description": "USTC key pool: one model provider fronting N API keys with concurrency-aware load balancing.",
@@ -42,6 +42,7 @@
     "url": "https://github.com/Awenforever/dsh-ustc-provider-manager.git"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.0.0",
+    "dsh": ">=0.2.1-rc.3 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0"
   }
 }

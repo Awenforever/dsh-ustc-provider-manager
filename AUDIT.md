@@ -1296,3 +1296,20 @@ warning: the payload wrote no marker within 180 s
 判别性验证：把发布的 `credential` 改名为 `keyRef` → 用例立即变红。
 
 号池单测 150 → **151**。
+
+### 第三十一轮 audit31-independent（0 高危）v0.4.104 / 额度卡 1.3.32
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **README 的「archive contains」是承诺，但没有任何门校验**：把 `docs-*.md` 改成 `docs-missing.md`，我的门 exit 0 | 中高 | 修 | 门新增第 5 项：解析该句（跨行捕获），逐个文件要求出现在真实包里；实测改成本不存在的文件即 exit 1 |
+| `/state` 被面板与额度卡同时消费，两侧都无契约测试，字段改名只表现为卡片空白/无色 | 中低 | 修 | 新增 `/state` 契约用例（`provider/keys/fuse/stickySize/version` + 每 key 的 `id/label/enabled/windows/hardBlocked/softBlocked/budgetFreshness`）；把 `stickySize` 改名即红 |
+| 号池无 `engines.dsh`，README 却限定 0.2.x 桌面形态 | 低 | 修 | 补 `engines`，与额度卡同一区间 |
+| `RELEASE.md` 仍写「83 pass / 0.4.75 / 67.5 kB」，且复述体积 | 低 | 修 | 改为「0 fail（数量以套件实际输出为准）」，体积交给 `npm pack` 打印 |
+| quota README「固定版本（推荐）」块实际给的是默认分支 | 低 | 修 | 改为 `#vX.Y.Z` 并说明替换成 Release 标签 |
+| `.npmignore` 的 `*.bak-*` 是死规则（files 优先，且该路径永不入包） | 低 | 修 | 移除；保留真正生效的排除项 |
+
+审计用**自写解析器**（不调用 npm/tar/preflight）重建运行时闭包：12/12、11/11 全在，隔离 profile 安装后逐文件 sha256 与 tgz 全等；README 的 add/remove/add 与回滚 2/3/6/0 全符。
+
+门的门（5 份破坏包）：c0 0/0、c1–c3 双方一致 exit 1、c4（README 谎称含文件）我 0 / 审计 1 → 已修。
+
+**第三十一轮判定：0 个高危 -> 连续无高危 2/3**
