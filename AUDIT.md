@@ -790,3 +790,18 @@ VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 | 畸形/慢快照把原始英文串写进 `budgetPoll.reason` | 低 | 待办 | 收敛分类码 |
 
 24 格矩阵实测：loopback×{无,桩,挂起}×健康 全绿；**A=LAN 的 12 格全红**。单测 126 -> **127**；额度卡 5/5。
+
+### 第十八轮 r18-matrix-b（1 高危，C 维）v0.4.73
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **真实冷启动 `configEditor` 比 apply 晚 ~61ms → 撤回/收养/回填全部静默跳过**：`reservedRowsPresent()` 返回 [] → 不撤残留行 → 本插件先注册 `ustc-lb` → `dsh-llm-pi-ai` 撞 `DUPLICATE_ADAPTER`（state 3），其全部路由丢失 | **高** | 修 | 注册前 `waitForService('configEditor')`；有冲突时先撤再注册；editor 已就绪时走同步快路径（不改变原行为）；用例「晚到的 editor 仍能撤回并注册」，同步实现即红 |
+| `adoptStrandedRefs` 在 editor 未就绪时直接放弃，pendingRefs 永不收养/清理 | 中高 | 修 | 同样等待 editor，超时才记 `orphans-skipped` |
+| 同一竞态使 provider 行 backfill 每次启动失败（干净 profile 也中招）→ 存量 Key 无额度行 | 中 | 修 | 等待 editor，超时记 `backfill-skipped` |
+| 撤回失败仍继续注册 → 一方整组注册失败，旧 pi-ai 行静默绕过号池 | 中高 | 修 | 撤回失败则不注册，记 `reserved-row-remove-failed` |
+
+D 维（时钟）**全绿**：正常→rpm 拒绝；回拨 1s/600s→`recentHits=0`、hardBlock null、上游 4 chunks。三处 `recentHits` 已确认统一（原始过滤仅剩 pool.js helper 内 1 处）。真 asar 129 个文件 SHA256 与安装包全等。
+
+单测 127 -> **128**。
+
+**第十八轮判定：2 个高危（matrix-a LAN 1 + matrix-b 冷启动 1）-> 连续无高危 0/3**

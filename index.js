@@ -1005,6 +1005,23 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /**
+   * Wait until a service is available.
+   *
+   * On a real cold start `configEditor` becomes ready about 60ms AFTER plugin apply, so a
+   * synchronous ctx.get() returns undefined and every config-dependent step silently
+   * skipped: no stale-row withdrawal, no orphan adoption, no provider backfill.
+   */
+  async function waitForService(name, timeoutMs = 8_000) {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const service = ctx.get(name)
+      if (service !== undefined && service !== null) return service
+      if (Date.now() >= deadline) return null
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+  }
+
   // ---- key management -------------------------------------------------------
 
   /**
@@ -1423,6 +1440,11 @@ async function syncProviderRow(action) {
     // Adoption consults the credential store, which is async.
     void (async () => {
       try {
+        const editor = await waitForService('configEditor')
+        if (editor === null) {
+          note({ kind: 'orphans-skipped', reason: 'no-config-editor' })
+          return
+        }
         const adopted = await adoptStrandedRefs()
         if (adopted > 0) note({ kind: 'orphans-adopted', count: adopted })
       } catch { /* adoption is best effort */ }
@@ -1431,6 +1453,11 @@ async function syncProviderRow(action) {
     // data. Reconcile once per apply so an upgrade fixes them without user action.
     if (keys.length > 0) {
       void (async () => {
+        const editor = await waitForService('configEditor')
+        if (editor === null) {
+          note({ kind: 'backfill-skipped', reason: 'no-config-editor' })
+          return
+        }
         let fixed = 0
         for (const key of pool.keys) {
           if (typeof key.credential !== 'string' || !key.credential.startsWith(POOL_REF_PREFIX)) continue
@@ -1445,36 +1472,62 @@ async function syncProviderRow(action) {
     // The host rejects a duplicate provider id for the WHOLE group, so a stale row must be
     // gone before registration. This is the upgrade path from <=0.4.66: withdrawing after
     // registering leaves the plugin dead until the next restart, because apply() throws.
-    const stale = reservedRowsPresent()
-    if (stale.length > 0) {
-      let registration = null
-      // Disposal can land inside the withdrawal window (a config edit triggers both). The
-      // late registration must then be undone, or the next apply() hits DUPLICATE_ADAPTER
-      // and the plugin stays dead until a restart.
-      let cancelled = false
-      void (async () => {
-        const result = await withdrawReservedRows()
-        if (!result.ok) note({ kind: 'reserved-row-remove-failed', pending: result.pending })
-        if (cancelled) return
-        try {
-          registration = ctx.llm.registerAdapter([PROVIDER], adapter)
-          if (cancelled) {
-            try { registration?.replace?.([]) } catch { /* ignore */ }
-            return
-          }
-          note({ kind: 'registered', provider: PROVIDER, keys: keys.length, afterWithdraw: true })
-        } catch (error) {
-          note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
-        }
-      })().catch(() => { /* logged above */ })
+    // Registration must wait for configEditor (about 60ms late on a real cold start):
+    // a stale ustc-lb row has to be withdrawn BEFORE we register, because the host
+    // rejects a duplicate provider id for the whole group and pi-ai would lose its routes.
+    let registration = null
+    let cancelled = false
+    let settled = false
+    // Fast path: when the editor is already up and nothing collides, register now so the
+    // adapter exists synchronously for callers (and for the host's own bookkeeping).
+    const editorNow = ctx.get('configEditor')
+    if (editorNow !== undefined && editorNow !== null && reservedRowsPresent().length === 0) {
+      settled = true
+      try {
+        registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+        note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
+      } catch (error) {
+        note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
+      }
       return () => {
         cancelled = true
         try { registration?.replace?.([]) } catch {}
       }
     }
-    const registration = ctx.llm.registerAdapter([PROVIDER], adapter)
-    note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
+    const settle = async () => {
+      const editor = await waitForService('configEditor')
+      if (cancelled || settled) return
+      settled = true
+      if (editor === null) {
+        note({ kind: 'config-editor-missing' })
+      } else {
+        const stale = reservedRowsPresent()
+        if (stale.length > 0) {
+          const result = await withdrawReservedRows()
+          if (cancelled) return
+          if (!result.ok) {
+            // The row is still there: registering anyway would make the host reject one of
+            // the two groups. Leave our adapter out and say why.
+            note({ kind: 'reserved-row-remove-failed', pending: result.pending })
+            return
+          }
+        }
+      }
+      if (cancelled) return
+      try {
+        registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+        if (cancelled) {
+          try { registration?.replace?.([]) } catch { /* ignore */ }
+          return
+        }
+        note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
+      } catch (error) {
+        note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
+      }
+    }
+    void settle().catch(() => { /* logged above */ })
     return () => {
+      cancelled = true
       try { registration?.replace?.([]) } catch {}
     }
   }, 'dsh-ustc-provider-manager: adapter')

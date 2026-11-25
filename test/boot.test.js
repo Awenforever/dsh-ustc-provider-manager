@@ -1463,3 +1463,28 @@ test('a sibling on this machine may call over the bind address', async (t) => {
   assert.equal(await call(lan[0] + ':12345', lan[0]), 200, 'a local peer over the bind address must be allowed')
   assert.notEqual(await call(lan[0] + ':12345', '203.0.113.9'), 200, 'a remote client must be refused')
 })
+
+test('a late configEditor still gets its stale rows withdrawn before register', async (t) => {
+  const { apply } = await import('../index.js')
+  // A real cold start publishes configEditor about 60ms after plugin apply. A synchronous
+  // ctx.get() then returns undefined, which used to skip withdrawal, adopt and backfill.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-lb': { displayName: 'lb', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_POOL_LB_API_KEY' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_POOL_LB_API_KEY', 'sk-lb')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  const realEditor = ctx.configEditor
+  let editor = undefined
+  ctx.get = (name) => (name === 'configEditor' ? editor : ctx.llm && name === 'llm' ? ctx.llm : (name === 'credentials' ? ctx.credentials : (name === 'webServer' ? ctx.webServer : undefined)))
+  apply(ctx, { keys: [{ id: 'lb', label: 'lb', credential: 'USTC_POOL_LB_API_KEY' }], managed: true })
+  // Nothing registered yet: the collision has to be cleared first.
+  assert.equal(ctx.adapters.get('ustc-lb'), undefined, 'registration must wait for the editor')
+  editor = realEditor
+  for (let i = 0; i < 80 && ctx.adapters.get('ustc-lb') === undefined; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(ctx.adapters.get('ustc-lb'), 'the adapter must register once the editor is up')
+  const providers = (piAi.override && piAi.override.providers) || {}
+  assert.equal(providers['ustc-lb'], undefined, 'the stale row must be withdrawn first')
+})
