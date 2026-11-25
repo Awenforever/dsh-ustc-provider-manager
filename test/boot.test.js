@@ -1438,3 +1438,28 @@ test('the budget poll keeps working after the first success', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('a sibling on this machine may call over the bind address', async (t) => {
+  const { apply } = await import('../index.js')
+  const os = await import('node:os')
+  const ctx = stubContext([{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  const lan = []
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const entry of list || []) if (entry && entry.family === 'IPv4' && !entry.internal) lan.push(entry.address)
+  }
+  if (lan.length === 0) return
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  const call = async (host, remoteAddress) => {
+    let status = 0
+    await route.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/keys', headers: { host }, socket: { remoteAddress } },
+      { writeHead(code) { status = code }, end() {}, on() {} })
+    return status
+  }
+  // DSH listens on one address: with a LAN bind there is no loopback listener, so the
+  // sibling must be able to call us over the bind address. A remote client must not.
+  assert.equal(await call(lan[0] + ':12345', lan[0]), 200, 'a local peer over the bind address must be allowed')
+  assert.notEqual(await call(lan[0] + ':12345', '203.0.113.9'), 200, 'a remote client must be refused')
+})

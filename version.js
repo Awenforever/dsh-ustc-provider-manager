@@ -4,4 +4,4 @@
  * system we control), so the number lives here and test/meta.test.js keeps package.json,
  * the client constant and the upstream User-Agent in agreement.
  */
-export const VERSION = '0.4.71'
+export const VERSION = '0.4.72'

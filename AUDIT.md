@@ -778,3 +778,15 @@ VM 实测：0.4.66 / quota 1.3.9 / selftest 6/6 / budgetPoll ok keys=3。
 单测 125 -> **126**；额度卡 48/48。审计对 22 条修复逐条构造回 bug，实测：11 条变红、11 条仍绿（实现都在，缺守卫）。
 
 **本轮守卫加固**：`DUPLICATE_ADAPTER` 桩、LAN `getOrigin` 桩、表头计数断言；两处构造回 bug 均验证变红。
+
+### 第十八轮 r18-matrix-a（1 高危）v0.4.72 / 额度卡 1.3.13
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **LAN/tailnet 绑定下两个插件互取数仍然全断**（推翻 0.4.69 的「已修」）：DSH 只监听配置的那一个地址，LAN 绑定时 127.0.0.1/[::1] 均 ECONNREFUSED；回退 bind origin 被额度卡 guard 判 403 | **高** | 修 | 两侧 guard 改为「socket peer 属于本机网卡地址即视为本地」，Host 接受本机地址；额度卡侧把 origin 改成候选链（loopback → bind）并逐个尝试 |
+| 额度卡三条路由只认 loopback，LAN 页面打开 UI 恒 403 | 中 | 记录为已知限制 | 与号池的 trustedHosts+token 对齐属新功能，不在发布边界内 |
+| TLS 形态下 https://127.0.0.1 证书校验失败（DEPTH_ZERO_SELF_SIGNED_CERT） | 中低 | 记录为已知限制 | 需注入 CA 或进程内服务交换 |
+| origin 回归测 stub 了 `globalThis.fetch`，绑定语义/guard/TLS 全被绕过 | 中（测试） | 修 | 新增真实本机地址的 guard 用例（两侧各一条，含「远端客户端必须被拒」） |
+| 畸形/慢快照把原始英文串写进 `budgetPoll.reason` | 低 | 待办 | 收敛分类码 |
+
+24 格矩阵实测：loopback×{无,桩,挂起}×健康 全绿；**A=LAN 的 12 格全红**。单测 126 -> **127**；额度卡 5/5。

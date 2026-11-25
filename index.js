@@ -10,6 +10,11 @@
 import { KeyPool, eligibility as poolEligibility, recentHits } from './pool.js'
 import { buildBody, postStream, translateChunk, UpstreamError } from './upstream.js'
 import { VERSION } from './version.js'
+import { networkInterfaces } from 'node:os'
+
+function ownedNetworkInterfaces() {
+  return networkInterfaces()
+}
 
 const ROUTE = '/plugins/dsh-ustc-provider-manager'
 const PROVIDER = 'ustc-lb'
@@ -1915,6 +1920,27 @@ async function syncProviderRow(action) {
    * CORS preflight this plugin never grants.
    */
   /** True only for addresses that cannot be reached from another machine. */
+  /** Addresses of this machine, so a self-call over the bind address counts as local. */
+  function ownAddresses() {
+    const set = new Set()
+    try {
+      const interfaces = ownedNetworkInterfaces()
+      for (const list of Object.values(interfaces)) {
+        for (const entry of list || []) {
+          if (entry && typeof entry.address === 'string') set.add(entry.address)
+        }
+      }
+    } catch { /* fall through */ }
+    return set
+  }
+
+  function peerIsLocal(request) {
+    if (peerIsLoopback(request)) return true
+    const address = request.socket && typeof request.socket.remoteAddress === 'string' ? request.socket.remoteAddress : ''
+    const plain = address.startsWith('::ffff:') ? address.slice(7) : address
+    return plain !== '' && ownAddresses().has(plain)
+  }
+
   function peerIsLoopback(request) {
     const address = request && request.socket && typeof request.socket.remoteAddress === 'string'
       ? request.socket.remoteAddress
@@ -1926,10 +1952,12 @@ async function syncProviderRow(action) {
 
   function guardRequest(request, { write }) {
     const host = hostNameOf(request.headers.host)
-    if (host === '' || (!LOOPBACK_HOSTS.has(host) && !trustedHosts.has(host))) return 'untrusted-host'
-    // A Host header is caller-controlled. Claiming "127.0.0.1" from another machine must
-    // never be enough: the socket peer decides whether this is a local caller.
-    if ((LOOPBACK_HOSTS.has(host) || trustedHosts.has(host)) && !peerIsLoopback(request)) {
+    const hostIsOurs = host !== '' && (LOOPBACK_HOSTS.has(host) || trustedHosts.has(host) || ownAddresses().has(host))
+    if (!hostIsOurs) return 'untrusted-host'
+    // A Host header is caller-controlled, so the socket peer decides whether this is a
+    // local caller. A sibling plugin may call us over the bind address (DSH listens on one
+    // address only); a remote caller must present the admin token instead.
+    if (!peerIsLocal(request)) {
       const token = typeof request.headers['x-dsh-pool-token'] === 'string' ? request.headers['x-dsh-pool-token'] : ''
       if (adminToken === null || token !== adminToken) return 'untrusted-peer'
     }
