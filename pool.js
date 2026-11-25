@@ -701,7 +701,7 @@ export class KeyPool {
       eligible: eligibility(key, this.limits, now),
       hardBlocked: hardBlock(key, this.limits, now),
       softBlocked: softBlock(key, this.limits, now),
-      cooldownMs: key.cooldownUntil === null ? 0 : Math.max(0, key.cooldownUntil - now),
+        cooldownMs: cooldownRemaining(key, now),
       windows: key.windows,
       ratio: key.ratio ?? 0,
       binding: key.binding ?? null,

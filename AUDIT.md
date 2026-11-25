@@ -1131,3 +1131,16 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 **真机验证**：粘性 3/3、同 scope 4/4、6 并发 2/2/2；熔断 `/trip`×5 → blocked(ra 59987) → 61.2s armed → 探针 1117ms → pass，总 64.4s；add→delete 清理干净（provider 行、凭据、orphans、额度行全消失）；30 分钟 16 样本内存 221→222MB、句柄 287–300、sticky 15→27（上限 512）、log ≤40 稳定。
 
 单测 146/146；额度卡 36/36。
+
+### 第二十六轮 audit26-scope（1 中高，全修）v0.4.96 / 额度卡 1.3.24
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **第三个「模块级函数引用闭包变量」**：`buildTokenworksSnapshot(service, language)` 读 `createReader` 的 `settings`（我 1.3.21 引入）。tokenworks 报 `state:"error"` 时抛 ReferenceError → 被 catch 成 `tokenworks-error` → **整行消失**（实测 keys 1→0） | 中高（调用点 catch 兜底，快照不 500） | 修 | 加第三参 `settings` 显式传入；用**行为**用例「tokenworks error 仍须产出 ok:false 行」替代无效的结构守卫，去掉参数即红 |
+| 我上轮加的「共享 helper 必须顶格」守卫**不判别**：只白名单三个名字、且 `split("function ")[0]` 只看到 `createReader` 头 12 行 → helper 挪进闭包仍 pass | 中（测试） | 修 | 删除该结构守卫，改为针对具体路径的行为用例（结构检查打不到闭包内部） |
+| `/state.cooldownMs` 仍算 `cooldownUntil-now`，未用 r25 声称统一的 `cooldownRemaining()`：回拨 600s 实测 `hardBlocked=null` 而 `cooldownMs=660000` | 低 | 修 | 改用 helper；全仓原始公式只剩 helper 内部 1 处 |
+| `sharedPools` 只按 baseURL 复用，同进程第二实例继承 platformBlocked/sticky/budgets/fuse | 低（边界外） | 记录 | 桌面一进程一 profile，维持已知限制 |
+
+审计用 AST 扫了 20 个文件 / 1326 函数 / 12794 引用，唯一的不可见引用就是 `buildTokenworksSnapshot → settings`；同一脚本回跑 1.3.21 报 3 处（上轮 500 根因），1.3.19/20 干净——不是漏报。
+
+**第二十六轮判定：0 个高危 -> 连续无高危 1/3**
