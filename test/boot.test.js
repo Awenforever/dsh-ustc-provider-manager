@@ -1908,3 +1908,34 @@ test('a rolled-back clock does not block admission on a resting key', async (t) 
     globalThis.fetch = realFetch
   }
 })
+
+test('the published /keys shape is what the quota plugin reads', async (t) => {
+  // dsh-ustc-quota fetches this endpoint and reads id/credential/enabled/label.
+  // The two plugins ship independently, so the shape is pinned here.
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_SHAPE_API_KEY', 'sk-shape')
+  apply(ctx, {
+    keys: [{ id: 'shape', label: 'shape', credential: 'USTC_SHAPE_API_KEY', enabled: true }],
+    managed: true,
+  })
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/keys')
+  assert.ok(route, 'the /keys route must be registered')
+  const body = await new Promise((resolve) => {
+    const chunks = []
+    route.handler(
+      { method: 'GET', url: '/plugins/dsh-ustc-provider-manager/keys',
+        headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, write(chunk) { chunks.push(String(chunk)) }, end(chunk) { if (chunk) chunks.push(String(chunk)); resolve(JSON.parse(chunks.join(''))) }, on() {} },
+    )
+  })
+  assert.ok(Array.isArray(body.keys), 'the response must carry a keys array')
+  const key = body.keys.find((entry) => entry.id === 'shape')
+  assert.ok(key, 'the key must be listed')
+  for (const field of ['id', 'label', 'credential', 'enabled']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(key, field), 'a consumer reads ' + field + '; the endpoint must publish it')
+  }
+  assert.equal(key.credential, 'USTC_SHAPE_API_KEY', 'the consumer matches profile rows by this ref')
+})

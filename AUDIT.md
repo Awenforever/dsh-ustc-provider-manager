@@ -1287,3 +1287,12 @@ warning: the payload wrote no marker within 180 s
 闭环回归 **20/20 全符**：粘性→借用→迁移→熔断→探针→额度失败→冻结/回放/重置→回拨→封禁→停用→删除→收养→撤回→回填→授权，状态在连续操作中互不覆盖；跨 apply 的 pool/sticky/停用/熔断保持。授权 9/9。
 
 **第三十轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 第三十一轮：跨插件契约守卫（0.4.103 / 1.3.31）
+
+额度卡通过 HTTP `GET /plugins/dsh-ustc-provider-manager/keys` 读号池的 Key 列表，消费 `id`/`credential`/`enabled`/`label` 四个字段。两个插件**独立发版**，此前没有任何测试固定这个形状——字段改名只会在运行时表现为「号池 Key 读取失败」的告警，号池的墙会静默失效。
+
+新增契约用例：断言 `/keys` 的响应里每个 key 都带这四个字段，且 `credential` 是凭据 ref。
+判别性验证：把发布的 `credential` 改名为 `keyRef` → 用例立即变红。
+
+号池单测 150 → **151**。
