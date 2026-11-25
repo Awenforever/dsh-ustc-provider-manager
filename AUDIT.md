@@ -1069,3 +1069,20 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 
 - 部署 0.4.91 / 额度卡 1.3.20 到 VM：`selftest 6/6`、`budget ok keys=3`、三 key fresh、quota 1.3.20。
 - 尝试为「MISSING_CREDENTIAL 不进熔断」补守卫，两版夹具**都无法判别**（旧代码下同样绿，因为 key 先被 rest、后续请求走 RATE_LIMIT 分支）。按既定规矩**删掉不判别的测试**，不留假守卫；该项行为由 `audit24b-guards` 的探针独立验证（bug 版 failures 0→2、pass→blocked）。
+
+### 第二十五轮 audit25-quota（1 高危）v0.4.92 / 额度卡 1.3.21
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **我修上一个高危时制造了新高危**：单调钳制让 `cachedAge>=0` 成为死代码（`cached.at ≤ lastObservedNow` 恒真）→ 回拨后缓存龄恒 0，成功缓存永不过期，缓存的 `blocked:true` 行持续重发 → `setBlocked` 无法清除 → **全池硬封直到时钟追平** | **高** | 修 | 缓存龄改用 `performance.now()` 单调计时（`atMono`）；`lastObservedNow` 只参与 reset/窗口判定，不再参与缓存龄 |
+| 两个并发 `force` 各建一次快照（2s 后端实测 4055ms、两个不同 generatedAt）；tokenworks 分支则在查 force 前就 join，force 被丢弃 | 中 | 修 | 记录 `inFlightForced`，已 force 的在飞构建直接 join |
+| 合并时继承 native 的 `pollAfterMs`/`source`；自身 `errors[]` 不并入 | 中低 | 修 | 按 keys 重算 cadence、并入 errors、`source: "merged"` |
+| 错误行声明 `pollAfterMs=15000` 但 `errorCacheTtlMs=20000` → 实际恢复节律是声明值 2 倍 | 低 | 修 | `pollAfterMs = max(5000, errorCacheTtlMs)` |
+| DISCOVERY_TTL 30s 硬编码，新增 key 半分钟不可见 | 低 | 修 | 降到 10s |
+| `poolKeysToRows` 忽略 `enabled:false`，停用 key 仍每 8-10s 打上游 | 低 | 修 | 跳过停用 key（r15/r17 待办落地） |
+
+审计同时确认：时钟正常前进时 `lastObservedNow` 不卡（generatedAt 正常前进）；force 不会永不返回；六种绑定的 guard 真 socket 全通，远端伪造 Host/Origin/Sec-Fetch-Site 全 403。
+
+单测 145/145；额度卡 35/35。
+
+**第二十五轮判定：1 个高危 -> 连续无高危 0/3**
