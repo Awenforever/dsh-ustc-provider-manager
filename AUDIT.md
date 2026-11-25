@@ -860,3 +860,15 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 单测保持 **129**（本轮未新增用例，只调整实现顺序）。
 
 **第十九轮判定：1 个高危（IPv6，已修）-> 连续无高危 0/3**
+
+### 第二十轮 audit20-user（无高危，2 中）v0.4.77 / 额度卡 1.3.16
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 删除 key 时 provider 行撤回失败被丢弃，凭据照样删 → **永久幽灵 provider 行**（模型下拉仍可选、请求必失败）+ 额度卡永久「未配置密钥」行；DELETE 仍回 `ok:true` | 中 | 修 | 先撤行、成功才删 secret；失败回 `warning: provider-row-remove-failed` 并记日志 |
+| **新 key 的额度被旧 provider 行顶替**：refreshBudgets 只按 `ustc-<id>` 匹配、不校验 apiKeyEnv → 用另一把物理 key 的数字判定撞墙（实测旧 key 95% 判新 key 0.95；反向会盲撞 429） | 中 | 修 | 额度卡 snapshot 增加 `keyRef`（成功行与失败行都带）；号池按 credential 匹配，不匹配视为无数据并记 `budget-credential-mismatch`；用例构造回缺失即红 |
+| 停用只改 `enabled`，不撤 provider 行 → 模型下拉仍可直连该 key（绕过限流/撞墙） | 中低 | 待办 | 停用撤行/启用补回，或快照带 enabled |
+| add 警告重复且丢原因；`quota-unreachable` 等内部码当 HTTP 状态显示 | 低 | 待办 | warning 只传原因码，前端按码给文案 |
+| 卡片平台封禁措辞与号池页不一致；删光 key 后空态原因不准 | 低 | 待办 | 卡片单独文案 + 空态区分 |
+
+单测 132 -> **133**；额度卡 34/34。审计确认：干净 profile 空池→NO_KEY 中文引导→add→provider 行含 models→额度两路发现→三窗口到账→请求 served 全通；0.4.52 起残留 `ustc-lb` 在注册前被撤；断网退避 10→20→40→60s 封顶。

@@ -915,12 +915,22 @@ export function apply(ctx, config = {}) {
       }
       const body = await response.json()
       const observations = {}
+      const unmatchedRefs = new Set()
       const blockedIds = new Set()
       const idsWithBlockedFlag = new Set()
       for (const entry of Array.isArray(body.keys) ? body.keys : []) {
         const provider = String(entry.provider || '')
         const id = provider.replace(/^ustc-/, '')
-        if (!pool.keys.some((key) => key.id === id)) continue
+        const target = pool.keys.find((key) => key.id === id)
+        if (target === undefined) continue
+        // A leftover provider row and a freshly added key can share a label but not a
+        // credential. Applying the wrong key's numbers would either invent a wall or hide
+        // a real one, so a mismatched ref counts as "no data".
+        const reportedRef = typeof entry.keyRef === 'string' ? entry.keyRef : null
+        if (reportedRef !== null && typeof target.credential === 'string' && reportedRef !== target.credential) {
+          unmatchedRefs.add(id)
+          continue
+        }
         const windows = {}
         for (const window of Array.isArray(entry.windows) ? entry.windows : []) {
           if (typeof window.limit !== 'number' || !(window.limit > 0)) continue
@@ -989,6 +999,9 @@ export function apply(ctx, config = {}) {
       // Only a genuinely new sample counts as fresh: a replay that merely repeats the last
       // success must not report ok, or the backoff never engages and the UI lies.
       const freshKeys = ids.filter((id) => Object.values(observations[id]).some((window) => window.frozen !== true)).length
+      // A key whose reported credential does not match ours has no usable quota data; say
+      // so once per change instead of silently treating it as "no wall".
+      if (unmatchedRefs.size > 0) note({ kind: 'budget-credential-mismatch', keys: [...unmatchedRefs] })
       budgetPollState = freshKeys === 0
         ? { at: Date.now(), ok: false, reason: ids.length === 0 ? 'no keys in snapshot' : 'every window was a cached replay', keys: ids.length }
         : { at: Date.now(), ok: true, reason: null, keys: freshKeys }
@@ -2289,14 +2302,27 @@ async function syncProviderRow(action) {
           json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown'), keys: currentKeys() })
           return
         }
-        // Only drop the secret when no other key still points at it.
+        // Withdraw the provider row BEFORE dropping the secret: if the withdrawal fails, a
+        // deleted key would leave a provider that still appears in the model picker (and in
+        // the quota card) but can never authenticate.
+        let withdrawFailed = null
         if (!currentKeys().some((key) => key.id !== id && key.credential === removed.credential)) {
-          await syncProviderRow({ id, label: removed.label ?? id, ref: removed.credential, remove: true })
-      await dropSecret(removed.credential)
+          const withdrawn = await syncProviderRow({ id, label: removed.label ?? id, ref: removed.credential, remove: true })
+          if (withdrawn.ok !== true) {
+            withdrawFailed = withdrawn.reason || 'provider-row-remove-failed'
+            note({ kind: 'provider-row-remove-failed', id, reason: withdrawFailed })
+          } else {
+            await dropSecret(removed.credential)
+          }
         }
         pool.configure(saved.next ?? currentKeys().filter((key) => key.id !== id))
-        note({ kind: 'key-removed', id })
-        json(response, { ok: true, keys: currentKeys() })
+        note({ kind: 'key-removed', id, ...(withdrawFailed === null ? {} : { warning: withdrawFailed }) })
+        json(response, {
+          ok: true,
+          keys: currentKeys(),
+          // The key is gone from the pool either way; say what was left behind.
+          ...(withdrawFailed === null ? {} : { warning: 'provider-row-remove-failed: ' + withdrawFailed }),
+        })
         return
       }
       if (request.method === 'POST') {

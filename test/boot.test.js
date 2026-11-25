@@ -1608,3 +1608,50 @@ test('a dispose during the withdrawal window cancels the registration', async (t
   assert.equal(ctx.adapters.get('ustc-lb'), undefined,
     'a disposed instance must not leave its adapter registered')
 })
+
+test('quota numbers for another credential are not applied to this key', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-dup': { displayName: 'dup', baseURL: 'https://dup.test/', apiKeyEnv: 'USTC_DUP_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_DUP_API_KEY', 'sk-dup')
+  const realFetch = globalThis.fetch
+  // A leftover provider row describes a DIFFERENT physical key (older ref) that happens
+  // to share the label. Applying its 95% usage to this key would invent a wall.
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/dsh-ustc-quota/snapshot')) {
+      return new Response(JSON.stringify({ keys: [{
+        provider: 'ustc-dup', keyRef: 'USTC_OLD_STALE_API_KEY', ok: true,
+        windows: [{ id: '24h', used: 95, limit: 100, state: 'active', source: 'key' }],
+      }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'dup', label: 'dup', credential: 'USTC_DUP_API_KEY' }], managed: true })
+    for (let i = 0; i < 30; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      await ctx.__refreshBudgetsForTest()
+      const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+      const seen = { body: null }
+      await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+        { writeHead() {}, end(text) { seen.body = JSON.parse(text) }, on() {} })
+      const key = seen.body.keys.find((entry) => entry.id === 'dup')
+      const filled = key && key.windows && Object.keys(key.windows).length > 0
+      if (filled || (seen.body.log || []).some((entry) => entry.kind === 'budget-credential-mismatch')) break
+    }
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const final = { body: null }
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { final.body = JSON.parse(text) }, on() {} })
+    const key = final.body.keys.find((entry) => entry.id === 'dup')
+    assert.equal(Object.keys(key.windows || {}).length, 0,
+      'another credential\'s usage must not become this key\'s wall: ' + JSON.stringify(key.windows))
+    const kinds = (final.body.log || []).map((entry) => entry.kind)
+    assert.ok(kinds.includes('budget-credential-mismatch'), 'the mismatch must be visible: ' + kinds.join(','))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
