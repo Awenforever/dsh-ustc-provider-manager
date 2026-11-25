@@ -1393,3 +1393,17 @@ warning: the payload wrote no marker within 180 s
 - 凭据文件只删 `USTC_POOL_*`，保留用户凭据。
 
 新增夹具用例，把「只删一行」的旧实现放回去即红。号池单测 153 → **154**。
+
+### 第三十三轮 audit33-unguarded（2 个中高，全修）v0.4.109
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **`withdrawPoolRows()` 在真实卸载时无效**：`dispose` 发生在 HMR reconcile 事务内，`ConfigEditor.edit` 抛 `HMR transactions cannot be nested`，被 `.catch(()=>{})` 吞掉；启动时又只收回 `ustc-lb`/`ustc-llm`，普通行永不自愈（注释里的 "next start reclaims" 不成立） | 中高 | 修（部分） | dispose 改为 `setTimeout(0)` 延后到事务提交之后；新增 `withdrawStalePoolRows()` 在启动时清掉「非当前 key」的 pool 行。**卸载本身仍不保证清除**，由 `cleanup-uninstall.ps1` 兜底并在 README 写明 |
+| **清理脚本会误删用户 provider**：`# was apiKeyEnv: USTC_POOL_OLD_API_KEY` 注释行 + 向上取最近小缩进 → 命中 `providers:` → 整张表被删；flow 行同理（8 行含 2 个用户 provider） | 中 | 修 | 跳过注释行；flow 行只报告不动；仅当最近的上层键形如 `ustc-<id>:` 才整块删除；无法界定即 `exit 4` 并列出 |
+| `/key` 写锁（第 32 轮修复）经真机 58 轮并发验证：磁盘 = 运行时，0 不一致 | 已验证 | 通过 | — |
+
+实测：`/key` 写锁在 58 轮并发（40×4 双 key toggle、8 轮 add/delete/toggle、10×8 同 key）下磁盘与 `/state` 0 分歧；热卸载 2–3s 生效；`cleanup -DryRun` 对真实配置 0 写入。
+
+对抗夹具回归：注释提及 pool ref、flow 风格条目、普通 pool 块、用户 provider、无关 provider 五种情形 → 用户行全部保留、pool 块整块删除、无法界定时 exit 4。号池单测 153 → **154**。
+
+**第三十三轮判定：0 个高危 -> 连续无高危 1/3**

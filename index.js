@@ -1346,6 +1346,40 @@ async function withdrawReservedRows() {
  * On unload the adapter is gone, so those rows can only confuse the model picker: they
  * name a provider that cannot authenticate. Reserved ids are included.
  */
+/**
+ * Remove pool-owned provider rows whose key no longer exists.
+ *
+ * A key can disappear while the plugin was unloaded (or its row was written by an older
+ * build); those rows make the model picker offer providers that cannot authenticate.
+ */
+async function withdrawStalePoolRows(shouldStop) {
+  const editor = ctx.get('configEditor')
+  if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') return
+  let target = null
+  try {
+    const rows = editor.configuration()
+    target = (Array.isArray(rows) ? rows : []).find((row) => {
+      const name = row && row.entry && row.entry.options ? row.entry.options.name : null
+      return name === PI_AI_PLUGIN
+    }) ?? null
+  } catch { return }
+  if (target === null) return
+  const live = new Set(currentKeys().map((key) => 'ustc-' + key.id))
+  await editor.edit(target.entry, (current) => {
+    const providers = current && typeof current === 'object' && current.providers && typeof current.providers === 'object'
+      ? current.providers
+      : {}
+    const kept = {}
+    for (const [id, value] of Object.entries(providers)) {
+      const ref = value && typeof value.apiKeyEnv === 'string' ? value.apiKeyEnv : ''
+      // Keep reserved ids (they are withdrawn separately) and rows for live keys.
+      if (ref.startsWith(POOL_REF_PREFIX) && !live.has(id) && !RESERVED_PROVIDER_IDS.has(id) && shouldStop() !== true) continue
+      kept[id] = value
+    }
+    return Object.assign({}, current, { providers: kept })
+  })
+}
+
 async function withdrawPoolRows() {
   const editor = ctx.get('configEditor')
   if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') return
@@ -1784,6 +1818,7 @@ async function syncProviderRow(action) {
       // Serial: backfill and adoption both need the config editor's file lock.
       await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
       await adoptOrphans(() => cancelled).catch(() => { /* adoption is best effort */ })
+      await withdrawStalePoolRows(() => cancelled).catch(() => { /* stale rows are cosmetic */ })
       if (cancelled) return
       // Both registration paths ask for one poll after the services are up; the startup
       // poll usually ran too early and its answer was cached as empty.
@@ -1797,7 +1832,9 @@ async function syncProviderRow(action) {
       // The provider rows we wrote point at an adapter that no longer exists; leaving them
       // makes the model picker offer providers that can never authenticate. Best effort and
       // deliberately not awaited: disposal must not block on a config write.
-      void withdrawPoolRows().catch(() => { /* next start reclaims them */ })
+      // Deferred: dispose runs inside the HMR reconcile transaction, and ConfigEditor.edit
+      // refuses to nest inside it. A macrotask runs once that transaction has committed.
+      setTimeout(() => { void withdrawPoolRows().catch(() => { /* the cleanup script covers this */ }) }, 0)
     }
   }, 'dsh-ustc-provider-manager: adapter')
 
