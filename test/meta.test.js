@@ -54,7 +54,7 @@ test('the uninstall cleanup never removes a user provider', async () => {
   mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
   const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml')
   writeFileSync(patch, [
-    '- id: dsh-llm-pi-ai',
+    '- id: llm-pi-ai',
     '  config:',
     '    providers:',
     '      ustc-mine:',
@@ -100,4 +100,36 @@ test('an emptied credential mapping stays a mapping', async () => {
   const after = readFileSync(creds, 'utf8')
   assert.ok(after.includes('refs: {}'), 'an emptied mapping must stay a mapping, got: ' + JSON.stringify(after))
   assert.equal(after.includes('USTC_POOL_K1_API_KEY'), false)
+})
+
+test('the rollback script leaves other profiles byte-identical', async () => {
+  // The rollback edits a real config file. Twice it changed more than the target: once
+  // every profile that mentioned the block, once a profile whose edit could not take
+  // effect. This pins the narrow behaviour on a fixture.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'rollback-'))
+  for (const profile of ['desktop', 'other']) mkdirSync(path.join(home, 'profiles', profile), { recursive: true })
+  const block = (provider) => ['- id: agent-default-model', '  config:', '    provider: ' + provider, '    model: keep-me', ''].join('\n')
+  const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml')
+  writeFileSync(patch, block('ustc-lb') + ['- id: llm-pi-ai', '  config:', '    providers:', '      ustc-direct:', '        apiKeyEnv: USTC_API_KEY', ''].join('\n'))
+  const other = path.join(home, 'profiles', 'other', 'cordis.patch.yml')
+  writeFileSync(other, block('ustc-lb'))
+  const otherBefore = readFileSync(other, 'utf8')
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'ustc-direct'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  const after = readFileSync(patch, 'utf8')
+  assert.ok(after.includes('provider: ustc-direct'), 'the target profile must be rolled back: ' + after)
+  assert.ok(after.includes('model: keep-me'), 'the model line must be preserved')
+  assert.equal(readFileSync(other, 'utf8'), otherBefore, 'an unnamed profile must not be touched')
+  // A bare run used to rewrite every profile that mentions the block.
+  let bareStatus = 0
+  const before2 = readFileSync(patch, 'utf8')
+  try {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Provider', 'ustc-direct'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  } catch (error) { bareStatus = error.status }
+  assert.equal(bareStatus, 2, 'a run without -Profile must refuse')
+  assert.equal(readFileSync(patch, 'utf8'), before2, 'the refusal must not change anything')
 })

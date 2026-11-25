@@ -1422,3 +1422,14 @@ warning: the payload wrote no marker within 180 s
 号池单测 154 → **155**。
 
 **第三十三轮判定：2 个高危 -> 连续无高危 0/3**
+
+### 第三十四轮：两个写用户文件的脚本都配上对抗夹具
+
+| 脚本 | 夹具断言 | 判别性 |
+|---|---|---|
+| `cleanup-uninstall.ps1` | 注释提及 pool ref 的用户块保留、flow 行只报告不动、pool 块整块删除、无关 provider 保留、凭据只删 `USTC_POOL_*`、清空后仍写 `refs: {}` | 去掉任一守卫即红 |
+| `rollback-default-model.ps1` | 只改目标 profile、保留 `model:` 行、其它 profile 逐字节不变、无 `-Profile` 时 exit 2 且不改文件 | 去掉「必须指定 profile」守卫即红 |
+
+号池单测 155 → **156**。
+
+夹具编写中修正了两处我自己的误解：脚本按 `- id: llm-*` 识别 pi-ai 块（不是 `dsh-llm-pi-ai`）；`Test-NetConnection` 式的「看起来对」不能代替真的跑一遍。
