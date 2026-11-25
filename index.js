@@ -824,8 +824,10 @@ export function apply(ctx, config = {}) {
     }
     // STORE_NOT_READY is a startup race, not a provider failure: counting it would trip
     // the fuse during the 0.6-2.8s window the credential store needs.
-    const countsForFuse = lastError !== null && lastError.code !== 'STORE_NOT_READY'
-    recordFailure(countsForFuse ? lastError.code : null)
+    // Not merely "don't count it as a code": the counter itself must not move, or five
+    // requests during the credential store's startup window trip the breaker.
+    if (lastError !== null && lastError.code !== 'STORE_NOT_READY') recordFailure(lastError.code)
+    else if (lastError === null) recordFailure(null)
     const failure = lastError && lastError.failure ? lastError.failure : null
     const safeMessage = scrub(String(lastError && lastError.message || 'all attempts failed'))
     throw new UpstreamError('all attempts failed: ' + safeMessage, {
@@ -1051,15 +1053,23 @@ export function apply(ctx, config = {}) {
    * pool turns every request into NO_KEY (which the host does not retry) while the settings
    * page says "no keys yet" — a dead install that looks healthy.
    */
+  /**
+   * Keys to serve with, re-read once the editor is available.
+   *
+   * Returns { keys, error }: an empty list is a valid answer ("nothing configured"), but a
+   * read that THREW is not, and the caller must not register an empty pool because of it.
+   */
   function resolveKeys(editor) {
-    if (configuredKeys.length > 0) return configuredKeys
-    if (!shouldDiscover) return []
-    if (editor === undefined || editor === null) return discovered
+    if (configuredKeys.length > 0) return { keys: configuredKeys, error: null }
+    if (!shouldDiscover) return { keys: [], error: null }
+    if (editor === undefined || editor === null) return { keys: discovered, error: null }
     try {
       const late = discoverKeysFromConfig(editor)
-      if (late.length > 0) return late
-    } catch { /* fall through to the first result */ }
-    return discovered
+      if (late.length > 0) return { keys: late, error: null }
+      return { keys: discovered, error: null }
+    } catch (error) {
+      return { keys: discovered, error: String(error && error.message || error) }
+    }
   }
 
   /**
@@ -1603,18 +1613,16 @@ async function syncProviderRow(action) {
       {
         // Re-run discovery now that the editor is readable: the apply-time pass may have
         // seen nothing and configuring an empty pool kills every request with NO_KEY.
-        let lateKeys = null
-        try {
-          lateKeys = resolveKeys(editor)
-        } catch (error) {
-          // A failed read is not an empty profile. If providers are declared but discovery
-          // threw, registering an empty pool would answer every request with NO_KEY.
+        const resolution = resolveKeys(editor)
+        const lateKeys = resolution.keys
+        // A failed read is not an empty profile: registering an empty pool would answer
+        // every request with NO_KEY, which the host does not retry.
+        if (resolution.error !== null) {
           const declared = declaredProviderRefs()
-          if (declared.size > 0) {
-            note({ kind: 'keys-discovery-failed', reason: String(error && error.message || error).slice(0, 120) })
+          if (declared.size > 0 || pool.keys.length === 0) {
+            note({ kind: 'keys-discovery-failed', reason: resolution.error.slice(0, 120) })
             return
           }
-          lateKeys = []
         }
         if (lateKeys.length !== pool.keys.length || lateKeys.length > 0) {
           pool.configure(lateKeys)
@@ -1639,7 +1647,7 @@ async function syncProviderRow(action) {
           try { registration?.replace?.([]) } catch { /* ignore */ }
           return
         }
-        note({ kind: 'registered', provider: PROVIDER, keys: keys.length })
+        note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
       } catch (error) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }

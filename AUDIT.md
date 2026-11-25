@@ -933,3 +933,15 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 单测 136 -> **137**。三份审计（settle 顺序 / 守卫有效性 / 新代码对抗）均未报高危；边界内最高为中高。
 
 **第二十一轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 第二十二轮（进行中）v0.4.83
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **0.4.82 的「STORE_NOT_READY 不计熔断」无效**：只把 code 置 null，`recordFailure` 仍加 1 → 5 次后照样 trip | 中高 | 修 | 改为完全不调用 recordFailure；新增用例「6 次启动窗口请求后 fuse 仍 pass、strikes=0」，旧码即红 |
+| **「keys-discovery-failed 不注册」不可达**：`discoverKeysFromConfig` 先吞错成 `[]`，`resolveKeys` 再吞一层 | 中 | 修 | `resolveKeys` 返回 `{keys,error}`；有声明行或空池时记 `keys-discovery-failed` 且不注册 |
+| settle 路径 `registered` 日志仍用 apply 期 `keys.length` | 低 | 修 | 改用 `pool.keys.length`（两处） |
+| 「回填与收养串行」无守卫（并发版在无锁桩下不红） | 低（测试） | 待办 | 需带锁桩（`package.json.lock` 被占）的用例 |
+| 「registered 用 pool.keys.length」无守卫 | 低（测试） | 待办 | 慢路径用例断言日志 keys |
+
+单测 138 -> **139**。guard 审计另确认：settle 收养、keyRef fail-closed、额度卡两处 keyRef 有守卫；串行与日志两项无守卫。

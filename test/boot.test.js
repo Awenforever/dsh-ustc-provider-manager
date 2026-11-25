@@ -1803,3 +1803,31 @@ test('a snapshot without keyRef sets no wall', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('store-not-ready failures do not trip the breaker', async (t) => {
+  const { apply } = await import('../index.js')
+  const ctx = stubContext(PI_AI_ROWS)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_API_API_KEY', 'sk-api')
+  apply(ctx, { keys: [{ id: 'api', label: 'api', credential: 'USTC_API_API_KEY' }], managed: true })
+  const adapter = ctx.adapters.get('ustc-lb')
+  const pool = ctx.__poolForTest
+  // Simulate the credential store's startup window: resolve is not available yet.
+  const realGet = ctx.get
+  ctx.get = (name) => (name === 'credentials' ? undefined : realGet(name))
+  try {
+    for (let i = 0; i < 6; i++) {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'snr-' + i })) { /* drain */ } } catch { /* expected */ }
+    }
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const captured = { body: null }
+    await stateRoute.handler({ method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+      { writeHead() {}, end(text) { captured.body = JSON.parse(text) }, on() {} })
+    assert.equal(captured.body.fuse.stage, 'pass',
+      'a startup race must not trip the breaker: ' + JSON.stringify(captured.body.fuse))
+    assert.equal(pool.keys[0].strikes, 0, 'a startup race must not strike the key')
+  } finally {
+    ctx.get = realGet
+  }
+})
