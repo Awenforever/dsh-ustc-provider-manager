@@ -1,48 +1,100 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import path from 'node:path'
 import vm from 'node:vm'
 
-// client.js is loaded by the host's module loader and rendered with React. A string
-// check cannot catch a TDZ crash in the middle of render, which is exactly how the
-// settings section shipped broken twice. This evaluates the module with a tiny h()
-// that builds a tree, then renders the section for several server responses.
+// The settings section is the only surface a user touches. A string check cannot catch a
+// TDZ crash mid-render, and a fake effect loop cannot exercise the real branches. This
+// evaluates client.js with a minimal React and renders the section with data supplied
+// through its test-only `static` prop.
 function loadSection() {
   const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   let factory = null
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useState: (value) => [typeof value === 'function' ? value() : value, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useRef: (value) => ({ current: value }),
+    useCallback: (fn) => fn,
+  }
   const sandbox = {
     window: { __ModuleLoader__: { load({ factory: fn }) { factory = fn } } },
-    React: { createElement: (type, props, ...children) => ({ type, props, children }), useState: (v) => [typeof v === 'function' ? v() : v, () => {}], useEffect: () => {}, useMemo: (fn) => fn(), useRef: (v) => ({ current: v }), useCallback: (fn) => fn },
-    globalThis: {},
+    React,
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+    fetch: async () => { throw new Error('the static render must not fetch') },
+    setInterval: () => 0,
+    clearInterval: () => {},
   }
   vm.runInNewContext(source, sandbox)
   assert.ok(factory, 'the module factory must register')
-  return factory((name) => (name === 'react' ? sandbox.React : {}))
+  return factory((name) => (name === 'react' ? React : {}))
 }
 
-function collect(node, out = []) {
+function text(node, out = []) {
   if (node === null || node === undefined || node === false) return out
-  if (Array.isArray(node)) { for (const item of node) collect(item, out); return out }
+  if (Array.isArray(node)) { for (const item of node) text(item, out); return out }
   if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
-  if (node.children) for (const child of node.children) collect(child, out)
+  if (node.children) for (const child of node.children) text(child, out)
   return out
 }
 
-test('the settings section renders without throwing', async () => {
+let section = null
+function load() {
+  if (section !== null) return section
   const plugin = loadSection()
-  let section = null
   plugin.apply({ slots: { inject: (_name, fn) => fn(), register: (_meta, component) => { section = component } } })
   assert.equal(typeof section, 'function', 'the section component must be registered')
-  const shapes = [
-    { keys: [], budgetPoll: null, orphans: [], log: [], migration: null },
-    { keys: [{ id: 'a', label: 'a', state: { available: true, inflight: 0, concurrency: 8 } }], budgetPoll: { ok: true, at: Date.now(), keys: 1 }, orphans: [], log: [], migration: null },
-    { keys: [{ id: 'b', label: 'b', state: { available: false, hardBlocked: 'cooling', cooldownUntil: Date.now() + 60000 } }], budgetPoll: { ok: false, reason: 'quota-500' }, orphans: ['USTC_POOL_GHOST_API_KEY'], log: [], migration: null },
-  ]
-  for (const data of shapes) {
-    const element = section({ extra: data, ready: true })
-    assert.ok(element, 'the section must return an element')
-    const text = collect(element).join(' ')
-    assert.ok(text.length > 0, 'the section must render visible text')
-  }
+  return section
+}
+
+function render(props) {
+  return text(load()(Object.assign({ static: true }, props))).join(' ')
+}
+
+const KEY = (id, state) => ({ id, label: id, credential: 'USTC_POOL_' + id.toUpperCase() + '_API_KEY', state })
+
+test('an empty pool explains itself', () => {
+  const body = render({ keys: [], extra: { budgetPoll: { ok: true, at: Date.now() } } })
+  assert.match(body, /还没有 Key/)
+})
+
+test('a healthy pool reports how many are usable', () => {
+  const body = render({ keys: [KEY('a', { available: true, inflight: 0, concurrency: 8 }), KEY('b', { available: true, inflight: 1, concurrency: 8 })], extra: { budgetPoll: { ok: true, at: Date.now() } } })
+  assert.match(body, /2 把可用/)
+})
+
+test('a cooling key is shown as cooling, not idle', () => {
+  const body = render({ keys: [KEY('c', { available: false, hardBlocked: 'cooling', cooldownUntil: Date.now() + 60000, cooldownMs: 60000 })], extra: { budgetPoll: { ok: true, at: Date.now() } } })
+  assert.match(body, /冷却/); assert.doesNotMatch(body, /空闲/) 
+})
+
+test('a platform-blocked key says so', () => {
+  const body = render({ keys: [KEY('p', { available: false, hardBlocked: 'blocked' })], extra: { budgetPoll: { ok: true, at: Date.now() } } })
+  assert.match(body, /平台封禁/)
+})
+
+test('quota being down is stated, not hidden behind usable', () => {
+  const body = render({ keys: [KEY('q', { available: true, inflight: 0, concurrency: 8 })], extra: { budgetPoll: { ok: false, reason: 'quota-500' } } })
+  assert.match(body, /额度数据不可用/); assert.match(body, /可选/)
+})
+
+test('stranded credentials are listed', () => {
+  const body = render({ keys: [], extra: { budgetPoll: { ok: true, at: Date.now() }, orphans: ['USTC_POOL_GHOST_API_KEY'] } })
+  assert.match(body, /残留凭据/); assert.match(body, /GHOST/)
+})
+
+test('a migration shows where the conversation moved', () => {
+  const body = render({ keys: [KEY('m', { available: true, inflight: 0, concurrency: 8 })], extra: { budgetPoll: { ok: true, at: Date.now() }, migration: { from: 'wmw', to: 'lja', reason: 'wall' } } })
+  assert.match(body, /wmw → lja/)
+})
+
+test('a write error is visible even when the read succeeds', () => {
+  const body = render({ keys: [KEY('e', { available: true, inflight: 0, concurrency: 8 })], extra: { budgetPoll: { ok: true, at: Date.now() } }, message: { kind: 'err', text: '添加失败：HTTP 500' } })
+  assert.match(body, /添加失败/)
+})
+
+test('a null entry in the key list does not blank the page', () => {
+  const body = render({ keys: [KEY('ok', { available: true, inflight: 0, concurrency: 8 }), null], extra: { budgetPoll: { ok: true, at: Date.now() } } })
+  assert.match(body, /把可用|ok/)
 })

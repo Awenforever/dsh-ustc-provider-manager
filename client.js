@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.4.62';
+    const VERSION = '0.4.63';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -43,6 +43,9 @@ window.__ModuleLoader__.load({
     /** Turn a server reason code into something a person can act on. */
     function failText(reason) {
       const map = {
+        'quota-unavailable': '额度数据不可用（撞墙防护暂不生效）',
+        'provider-route-owned-by-user': '该名已被你自己的 provider 占用，额度数据不可用',
+        'provider-id-reserved': '这个名称与号池自身冲突，已跳过额度登记',
         'label-and-secret-required': '名称和 API Key 都不能为空',
         'duplicate-id': '这个名称已经存在（忽略大小写）',
         'credential-name-in-use': '这个凭据名已被占用（可能是另一把 Key，或残留的凭据；见上方提示）',
@@ -138,17 +141,21 @@ window.__ModuleLoader__.load({
       return parts.length > 0 ? parts.join(' · ') : '—';
     }
 
-    function SettingsSection() {
-      const [keys, setKeys] = React.useState(null);
-      const [fuse, setFuse] = React.useState(null);
-      const [extra, setExtra] = React.useState(null);
+    function SettingsSection(props) {
+      // The host passes no props. A test may pass {static:true, keys, extra, message,…} to
+      // render a specific state without faking the polling loop (a fake loop once made the
+      // "shape" test compare three identical loading screens).
+      const fixed = props && props.static === true ? props : null;
+      const [keys, setKeys] = React.useState(fixed ? (fixed.keys ?? null) : null);
+      const [fuse, setFuse] = React.useState(fixed ? (fixed.fuse ?? null) : null);
+      const [extra, setExtra] = React.useState(fixed ? (fixed.extra ?? null) : null);
       const [label, setLabel] = React.useState('');
       const [secret, setSecret] = React.useState('');
       const [busy, setBusy] = React.useState(false);
       const [pendingId, setPendingId] = React.useState(null);
-      const [message, setMessage] = React.useState(null);
-      const [readFailed, setReadFailed] = React.useState(false);
-      const [stateStale, setStateStale] = React.useState(false);
+      const [message, setMessage] = React.useState(fixed ? (fixed.message ?? null) : null);
+      const [readFailed, setReadFailed] = React.useState(fixed ? fixed.readFailed === true : false);
+      const [stateStale, setStateStale] = React.useState(fixed ? fixed.stateStale === true : false);
       const alive = React.useRef(true);
       const seq = React.useRef(0);
 
@@ -175,7 +182,9 @@ window.__ModuleLoader__.load({
           setKeys(Array.isArray(keysBody.keys) ? keysBody.keys : []);
           // Only a read error is cleared by a successful read: a failed write must stay
           // on screen until the user acts on it.
-          setMessage((current) => (current !== null && current.kind === 'err' && current.source !== 'read' ? current : null));
+          // A successful read must not erase what the user just did: a write result stays
+          // on screen until the next write replaces it.
+          setMessage((current) => (current !== null && current.source === 'write' ? current : null));
           setReadFailed(false);
         } catch (error) {
           if (alive.current && mine === seq.current) {
@@ -205,6 +214,8 @@ window.__ModuleLoader__.load({
       }, []);
 
       React.useEffect(() => {
+        // A fixed-state render must not poll: that is what made the old test meaningless.
+        if (fixed) return undefined;
         alive.current = true;
         void refresh();
         const timer = setInterval(() => { if (!document.hidden) void refresh() }, 8000);
@@ -220,7 +231,7 @@ window.__ModuleLoader__.load({
       const add = async () => {
         if (busy) return;
         if (label.trim() === '' || secret.trim() === '') {
-          setMessage({ kind: 'err', text: '名称和 API Key 都不能为空' });
+          setMessage({ kind: 'err', source: 'write', text: '名称和 API Key 都不能为空' });
           return;
         }
         setBusy(true);
@@ -241,7 +252,7 @@ window.__ModuleLoader__.load({
             : { kind: 'ok', text: '已添加 ' + added + '（凭据 ' + body.ref + '）' });
           await refresh();
         } catch (error) {
-          setMessage({ kind: 'err', text: '添加失败：' + failText(error.reason) });
+          setMessage({ kind: 'err', source: 'write', text: '添加失败：' + failText(error.reason) });
         } finally {
           setBusy(false);
         }
@@ -259,7 +270,7 @@ window.__ModuleLoader__.load({
           });
           await refresh();
         } catch (error) {
-          setMessage({ kind: 'err', text: '切换失败：' + failText(error.reason) });
+          setMessage({ kind: 'err', source: 'write', text: '切换失败：' + failText(error.reason) });
         } finally {
           setPendingId(null);
         }
@@ -274,17 +285,19 @@ window.__ModuleLoader__.load({
         try {
           await call(KEY_ENDPOINT + '?id=' + encodeURIComponent(id), { method: 'DELETE', headers: { 'x-dsh-pool-write': '1' } });
           await refresh();
-          setMessage({ kind: 'ok', text: '已移除 ' + id });
+          setMessage({ kind: 'ok', source: 'write', text: '已移除 ' + id });
         } catch (error) {
-          setMessage({ kind: 'err', text: '删除失败：' + failText(error.reason) });
+          setMessage({ kind: 'err', source: 'write', text: '删除失败：' + failText(error.reason) });
         } finally {
           setPendingId(null);
         }
       };
 
-      const usable = (keys || []).filter((key) => key.enabled !== false && !(key.state && key.state.hardBlocked)).length
-      const total = (keys || []).length
-      const soonest = (keys || [])
+      // A null entry (proxy, older server, contract drift) must not blank the whole page.
+      const keyList = (keys || []).filter((key) => key !== null && typeof key === 'object')
+      const usable = keyList.filter((key) => key.enabled !== false && !(key.state && key.state.hardBlocked)).length
+      const total = keyList.length
+      const soonest = keyList
         .map((key) => (key.state && Number.isFinite(key.state.cooldownMs) ? key.state.cooldownMs : 0))
         .filter((ms) => ms > 0)
         .sort((left, right) => left - right)[0]
@@ -302,7 +315,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
             ? total + ' 把可用'
             : usable + '/' + total + ' 把可用' + (soonest ? ' · 最近 ' + Math.ceil(soonest / 1000) + 's 恢复' : '')
 
-      const rows = (keys || []).map((key) => {
+      const rows = keyList.map((key) => {
         const state = key.state || null;
         const load = pressure(state)
         const tone = statusColor(state);
@@ -358,7 +371,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       const migration = extra && extra.migration ? extra.migration : null
       const migrationLine = migration === null ? null : h('div', { style: STYLE.hint },
         '最近迁移：' + migration.from + ' → ' + (migration.to ?? '?') + '（' + migration.reason + '）')
-      const recent = extra && Array.isArray(extra.log) ? extra.log.slice(-5) : [];
+      const recent = (Array.isArray(extra && extra.log) ? extra.log : []).filter((entry) => entry !== null && typeof entry === 'object').slice(-6)
       const events = recent.length === 0 ? null : h('details', { style: STYLE.hint },
         h('summary', null, '最近事件'),
         h('ul', { style: { margin: '6px 0 0 16px', padding: 0 } },
@@ -372,7 +385,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       return h('div', { style: STYLE.root },
         h('div', { style: STYLE.row },
           h('span', { style: { fontWeight: 600 } }, 'USTC 号池'),
-          h('span', { style: STYLE.hint }, 'v' + VERSION + ' · ' + (keys === null ? (readFailed ? '读取失败' : '加载中…') : keys.length + ' 把 Key')
+          h('span', { style: STYLE.hint }, 'v' + ((extra && typeof extra.version === 'string' && extra.version !== '') ? extra.version + (extra.version === VERSION ? '' : '（界面 ' + VERSION + '）') : VERSION) + ' · ' + (keys === null ? (readFailed ? '读取失败' : '加载中…') : keys.length + ' 把 Key')
             + (keys !== null ? ' · ' + availability : '')
             + (extra && Number.isFinite(extra.stickySize) ? ' · 粘性 ' + extra.stickySize : ''))),
         h('div', { style: STYLE.hint }, 'Key 保存在本机凭据服务，界面与日志都不显示明文。号池按并发与额度自动挑选，撞墙前自动迁移。'),
