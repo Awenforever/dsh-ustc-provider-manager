@@ -1109,3 +1109,13 @@ plain burst：15 组 146 请求（1/3 key × N=1..20）启动窗口内 fuse 0 tr
 单测 145 -> **146**。
 
 **第二十五轮判定：2 个高危 -> 连续无高危 0/3**
+
+### 第二十六轮（部署验证中发现 1 高危）v0.4.94 / 额度卡 1.3.22
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **额度卡 1.3.21 每次 snapshot 都 500**：我把 `monoNow` 定义在 `createReader` 闭包内，而 `readProvider` 是模块级函数 → ReferenceError。**与第 14 轮 `poolKeySource` 完全同一个错误** | **高** | 修 | `monoNow` 移到模块级；新增结构断言「共享 helper 必须顶格声明」，把 helper 挪进闭包即红 |
+
+发现方式：部署 0.4.94 + 1.3.21 后 `/state` 报 `budgetPoll={ok:false,reason:"quota-500"}`、三 key 全 unknown；`/snapshot` 为空。修复后：`quota=1.3.22 keys=3 source=config`、`selftest 6/6`、`budget ok keys=3`、三 key fresh。
+
+单测 146/146；额度卡 36/36。
