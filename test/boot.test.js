@@ -1488,3 +1488,25 @@ test('a late configEditor still gets its stale rows withdrawn before register', 
   const providers = (piAi.override && piAi.override.providers) || {}
   assert.equal(providers['ustc-lb'], undefined, 'the stale row must be withdrawn first')
 })
+
+test('a withdrawal failure does not leave us registered', async (t) => {
+  const { apply } = await import('../index.js')
+  // A read-only profile means the stale row cannot be removed. Registering anyway would
+  // make one of the two adapter groups fail wholesale, so we must stay out.
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-lb': { displayName: 'lb', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'USTC_POOL_LB_API_KEY' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_POOL_LB_API_KEY', 'sk-lb')
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.configEditor.edit = async () => { throw new Error('EROFS: read-only file system') }
+  apply(ctx, { keys: [{ id: 'lb', label: 'lb', credential: 'USTC_POOL_LB_API_KEY' }], managed: true })
+  for (let i = 0; i < 40; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    if (ctx.adapters.get('ustc-lb') !== undefined) break
+  }
+  assert.equal(ctx.adapters.get('ustc-lb'), undefined,
+    'registering while the colliding row is still there would break the other plugin')
+  const providers = (piAi.override && piAi.override.providers) || {}
+  assert.ok(providers['ustc-lb'], 'the row must be left untouched when it cannot be removed')
+})

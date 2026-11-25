@@ -1957,6 +1957,14 @@ async function syncProviderRow(action) {
     ? config.trustedHosts.map((value) => String(value).toLowerCase().replace(/^\[([^\]]+)\](:\d+)?$/, '[$1]').replace(/:\d+$/, ''))
     : [])
 
+  /** A host or address without brackets, lower-cased: "[fd7a::1]" and "fd7a::1" must match. */
+  function bareAddress(text) {
+    if (typeof text !== 'string') return ''
+    let value = text.trim().toLowerCase()
+    if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1)
+    return value
+  }
+
   function hostNameOf(header) {
     if (typeof header !== 'string' || header === '') return ''
     // IPv6 literals keep their brackets; strip only the port.
@@ -2005,7 +2013,10 @@ async function syncProviderRow(action) {
 
   function guardRequest(request, { write }) {
     const host = hostNameOf(request.headers.host)
-    const hostIsOurs = host !== '' && (LOOPBACK_HOSTS.has(host) || trustedHosts.has(host) || ownAddresses().has(host))
+    const bareHost = bareAddress(host)
+    const addresses = ownAddresses()
+    const hostIsOurs = (host !== '' && (LOOPBACK_HOSTS.has(host) || trustedHosts.has(host)))
+      || (bareHost !== '' && addresses.has(bareHost))
     if (!hostIsOurs) return 'untrusted-host'
     // A Host header is caller-controlled, so the socket peer decides whether this is a
     // local caller. A sibling plugin may call us over the bind address (DSH listens on one

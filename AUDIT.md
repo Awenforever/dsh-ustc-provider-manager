@@ -822,3 +822,13 @@ VM 冷启动实测（0.4.73）：`log_kinds=registered,budgets`，`bad_events` �
 为「tokenworks 失败行不得遮蔽自身健康行」写了一条 `createReader` 级用例，但**构造回 bug 后仍然绿**——
 说明它没有测到那条分支（`discoverProvidersFromRows` 的去重先一步决定了结果）。已删除，避免假保护。
 该项仍留在待办里，标注「实现存在、无有效守卫」。
+
+### 第十九轮 r19-regress2（1 高危）v0.4.74 / 额度卡 1.3.14
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **LAN 本机自证只对 IPv4 成立**：Host 保留 IPv6 方括号 `[fd7a:…]`，`ownAddresses()` 存无括号文本 → 恒 `untrusted-host`，IPv6 绑定时两侧互取数与 UI 全 403 | **高** | 修 | 两侧加 `bareAddress()` 归一化（去括号+小写），Host/peer/origin 三处统一比较；两侧各补 IPv6 用例，去掉归一化即红 |
+| 十八轮 4 条修复无守卫（adopt 等待、backfill 等待、撤回失败不注册、dispose 取消） | 中 | 部分修 | 新增「撤回失败不得注册」用例（回 bug 即红）；其余记待办 |
+| origin 候选链零覆盖（删 getOrigin 桩、只留 loopback 仍全绿） | 中低 | 待办 | 两侧各补「首个 ECONNREFUSED→下一个」「首个 403→下一个」 |
+
+单测 128 -> **129**；额度卡 5 -> 6。审计同时确认：IPv4 LAN 绑定下两侧真 socket 互取数 200、远端 VM 仍 403（未误判他人 IP 为本地）。
