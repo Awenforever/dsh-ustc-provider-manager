@@ -161,7 +161,7 @@ dsh plugin --profile desktop remove dsh-ustc-provider-manager
 - `.credentials.yaml` 里由本插件创建的 `USTC_POOL_<SLUG>_API_KEY` 凭据（明文文件）；
 - profile `cordis.patch.yml` 里本插件写的 provider 行与 Key 列表（含停用状态）。
 
-插件在卸载时会尝试收回自己写的 provider 行；凭据必须显式清理：
+插件**不会**在卸载时删除 provider 行或凭据（卸载期间宿主拒绝配置写入，实测即使 30 秒后仍被拒）。插件在下次启动时会清掉「不在当前 key 列表里」的残留行；凭据与 key 列表必须显式清理：
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile desktop -DryRun

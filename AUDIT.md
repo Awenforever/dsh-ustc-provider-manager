@@ -1457,3 +1457,16 @@ warning: the payload wrote no marker within 180 s
 **恢复**：`objects/`（636 个对象）与 `refs/heads/main`（6f6a138）完好，重建 `HEAD`（`ref: refs/heads/main`）与最小 `config` 后 `git log` 正常，`rev-list --count HEAD` = 83 → 历史无丢失。随后 `git reset` 重建 index，工作树 8 个改动如常提交（0.4.112，84 commits）。备份在 `%TEMP%\gitbak-8f4ddd`。
 
 **原因未确定**。当时我在跑 rollback/cleanup 的夹具测试（都写临时 DSH_HOME），没有任何命令直接指向 `.git`。记录在此以便复发时对照；后续凡涉及删除的脚本，一律先确认目标为绝对路径且不在 `.git` 内。
+
+### 第三十四轮 audit34-regress（1 高危，已修）v0.4.113
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **0.4.112 rollback 扫描器只认 provider 表首项**：`models:` 下的 `- id:` 被当成 llm 块结束 → 真实 desktop 上 `-Provider ustc-flh/ustc-lja/ustc-wjh` 全 exit 6，仅表首 `ustc-wmw` 可 | **高** | 修 | 按缩进判定：只有同层级的 `- id:` 才结束块；新增含 `models:` 子列表的夹具，回退即红 |
+| 真实 desktop profile 默认 provider 于 08:20:44 由 `ustc-flh` 变为 `ustc-wjh`，无 `.bak` | **待你裁决** | 记录 | 由审计 agent 的「真实机」检查引起（其报告自述跑过 home 层改写）。当前值 `ustc-wjh`，本会话未提交任何真实 profile 写入 |
+| README 仍称「卸载时会尝试收回 provider 行」 | 中低 | 修 | 改为「不会在卸载时删除；下次启动清残留」 |
+| legacy `USTC_*_API_KEY` 行不被 cleanup 处理（真实 desktop 5 行） | 中（产品决策） | 待办 | 这些不是本插件写的，需你确认是否应清理 |
+
+回归链通过：安装 0.4.111+1.3.32 → 配置 2 key（provider 行含 models）→ selftest ok → 3 次失败熔断（blocked / ra 1944 / SERVER）→ 冷却后探针 pass；隔离实例热卸载 `/state` 404 ≤4s；`/key` 写入后磁盘=运行时。两仓 preflight exit 0。号池单测 157 → **159**。
+
+**第三十四轮判定：1 个高危（rollback 扫描器）-> 连续无高危 0/3**

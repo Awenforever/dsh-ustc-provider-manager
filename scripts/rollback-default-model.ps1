@@ -82,9 +82,13 @@ function Get-DeclaredProviders {
   try { $fileLines = [IO.File]::ReadAllLines($Path) } catch { return $found }
   $inPi = $false
   $providersIndent = -1
+  $piIndent = -1
   foreach ($line in $fileLines) {
-    if ($line -match '^\s*-\s*id:\s*llm-') { $inPi = $true; $providersIndent = -1; continue }
-    if ($inPi -and $line -match '^\s*-\s*id:') { $inPi = $false; $providersIndent = -1; continue }
+    $itemIndent = 0
+    while ($itemIndent -lt $line.Length -and $line[$itemIndent] -eq ' ') { $itemIndent++ }
+    if ($line -match '^\s*-\s*id:\s*llm-') { $inPi = $true; $providersIndent = -1; $piIndent = $itemIndent; continue }
+    # A sibling list item ends the block; a models: entry is nested and must not.
+    if ($inPi -and $line -match '^\s*-\s*id:' -and $itemIndent -le $piIndent) { $inPi = $false; $providersIndent = -1; continue }
     if (-not $inPi) { continue }
     if ($line -match '^(\s*)providers:\s*(#.*)?$') { $providersIndent = $Matches[1].Length; continue }
     if ($providersIndent -ge 0) {

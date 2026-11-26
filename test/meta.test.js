@@ -196,3 +196,41 @@ test('a bare profile name never resolves against the working directory', async (
   assert.ok(readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8').includes('provider: ustc-direct'), 'the real profile must be rolled back')
   assert.ok(readFileSync(decoy, 'utf8').includes('provider: ustc-lb'), 'a same-named directory in the cwd must not be touched')
 })
+
+test('every provider with a models list can be rolled back to', async () => {
+  // The scanner treated a models: list item ("- id: deepseek-flash") as the end of the
+  // llm block, so only the table's FIRST provider was ever recognized and rolling back to
+  // any other one exited 6 on a real profile.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'rbtiers-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: ustc-lb',
+    '    model: deepseek-flash',
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      ustc-wmw:',
+    '        apiKeyEnv: USTC_POOL_WMW_API_KEY',
+    '        models:',
+    '          - id: deepseek-flash',
+    '            maxTokens: 8192',
+    '      ustc-wjh:',
+    '        apiKeyEnv: USTC_POOL_WJH_API_KEY',
+    '        models:',
+    '          - id: deepseek-flash',
+  ].join('\n'))
+  for (const provider of ['ustc-wmw', 'ustc-wjh']) {
+    let status = 0
+    try {
+      execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', provider, '-DryRun'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+    } catch (error) { status = error.status }
+    assert.equal(status, 0, 'rolling back to ' + provider + ' must be accepted, got exit ' + status)
+  }
+})
