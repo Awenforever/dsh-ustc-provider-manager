@@ -20,7 +20,7 @@
 # Uninstalling the plugin requires rolling the default model back FIRST: the default model
 # would otherwise still point at the pool provider, which no longer exists.
 param(
-  [string]$Provider = 'ustc-flh',
+  [string]$Provider = '',
   [string]$Model = '',
   [string]$Profile = '',
   [switch]$AllProfiles,
@@ -36,6 +36,10 @@ if ($Profile -eq '' -and -not $AllProfiles) {
 $ErrorActionPreference = 'Continue'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+if ($Provider -eq "") {
+  Write-Host 'refusing to run without -Provider: name the provider to make default (there is no implicit default).' -ForegroundColor Red
+  exit 2
+}
 $setModel = $PSBoundParameters.ContainsKey('Model') -and $Model -ne ''
 
 function Resolve-DshHome {

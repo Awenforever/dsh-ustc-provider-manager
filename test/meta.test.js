@@ -234,3 +234,97 @@ test('every provider with a models list can be rolled back to', async () => {
     assert.equal(status, 0, 'rolling back to ' + provider + ' must be accepted, got exit ' + status)
   }
 })
+
+test('a flow-style credential map is cleaned as well', async () => {
+  // The host sometimes writes the store as one line: "refs: { K: v, K2: v2 }". The first
+  // cleanup only matched block lines, so it reported "0 refs" and left every pool secret
+  // behind while the README promised deletion.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'cleanup-flow-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: dsh-ustc-provider-manager',
+    '  config:',
+    '    keys:',
+    '      - id: k1',
+    '        credential: USTC_POOL_K1_API_KEY',
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      ustc-k1:',
+    '        apiKeyEnv: USTC_POOL_K1_API_KEY',
+  ].join('\n'))
+  const creds = path.join(home, '.credentials.yaml')
+  writeFileSync(creds, 'refs: { USTC_POOL_K1_API_KEY: sk-1, USTC_MINE: sk-mine }\n')
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  const after = readFileSync(creds, 'utf8')
+  assert.equal(after.includes('USTC_POOL_K1_API_KEY'), false, 'the pool ref must be removed from a flow map: ' + after)
+  assert.ok(after.includes('USTC_MINE'), 'a user ref in the same flow map must survive: ' + after)
+})
+
+test('omitting -Provider is refused instead of defaulting', async () => {
+  // The script had a hardcoded ustc-flh default, so "-Profile desktop" alone silently
+  // rewrote the user's default model to a provider they never named.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'rbprovider-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml')
+  writeFileSync(patch, ['- id: agent-default-model', '  config:', '    provider: ustc-wjh', ''].join('\n'))
+  const before = readFileSync(patch, 'utf8')
+  let status = 0
+  try {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  } catch (error) { status = error.status }
+  assert.equal(status, 2, 'a run without -Provider must refuse, got ' + status)
+  assert.equal(readFileSync(patch, 'utf8'), before, 'the refusal must not change the file')
+})
+
+test('a ref another profile quotes is still a reference', async () => {
+  // Checking only for a bare apiKeyEnv line missed quoted refs, flow maps and keys: entries,
+  // so a credential another profile still used was deleted and that profile then failed
+  // every request with MISSING_CREDENTIAL.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'cleanup-quoted-'))
+  for (const profile of ['desktop', 'web']) mkdirSync(path.join(home, 'profiles', profile), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: some-other-plugin',
+    '  config:',
+    '    keys:',
+    '      - id: other1',
+    '        credential: OTHER_API_KEY',
+    '- id: dsh-ustc-provider-manager',
+    '  config:',
+    '    keys:',
+    '      - id: k1',
+    '        credential: USTC_POOL_K1_API_KEY',
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      ustc-k1:',
+    '        apiKeyEnv: USTC_POOL_K1_API_KEY',
+  ].join('\n'))
+  writeFileSync(path.join(home, 'profiles', 'web', 'cordis.patch.yml'), ['- id: llm-pi-ai', '  config:', '    providers:', '      ustc-q:', '        apiKeyEnv: "USTC_POOL_QUOTED_API_KEY"'].join('\n'))
+  writeFileSync(path.join(home, 'cordis.patch.yml'), ['- id: llm-pi-ai', '  config:', '    providers:', '      ustc-h:', '        apiKeyEnv: USTC_POOL_HOME_API_KEY'].join('\n'))
+  const creds = path.join(home, '.credentials.yaml')
+  writeFileSync(creds, 'refs:\n  USTC_POOL_K1_API_KEY: sk-1\n  USTC_POOL_QUOTED_API_KEY: sk-q\n  USTC_POOL_HOME_API_KEY: sk-h\n')
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  const rest = readFileSync(creds, 'utf8')
+  assert.ok(rest.includes('USTC_POOL_QUOTED_API_KEY'), 'a quoted ref elsewhere must survive: ' + rest)
+  assert.ok(rest.includes('USTC_POOL_HOME_API_KEY'), 'a home-layer ref must survive: ' + rest)
+  assert.equal(rest.includes('USTC_POOL_K1_API_KEY'), false, 'the unused ref must go')
+  const patch = readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes('OTHER_API_KEY'), "another plugin's key list must be untouched")
+  assert.ok(patch.includes('keys: []'), 'the pool key list must be emptied, not left as null')
+})

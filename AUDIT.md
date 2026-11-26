@@ -1500,3 +1500,23 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 2. 任何 `Remove-Item -Recurse` 前先回显 `GetFullPath` 目标，且目标必须在 `$env:TEMP` 下；
 3. 默认不删除：用唯一临时目录，宁可留残留；
 4. 破坏性命令写成脚本文件执行，不用内联字符串拼接。
+
+### 第三十五轮 audit35b-fresh + audit35b-scripts（1 高危，全修）v0.4.114
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **cleanup 引用检测漏三种形态**：带引号的 `apiKeyEnv: "USTC_POOL_X"`、home 层引用、flow 行 → 仍在用的凭据被删 → 该 profile 全部请求 `MISSING_CREDENTIAL`（与第 34 轮同族） | **高** | 修 | 改为「ref 名出现在任一其它 patch 或 home 层即保留」的保守判定（宁可留密钥，不可删在用的）；带引号 + home 两层夹具，去掉判定即红 |
+| 脚本自己拒绝改的 flow provider 行，其凭据照删 | 中 | 修 | 同上：flow 行含 ref 名即保留凭据 |
+| 其它插件的 `keys:` 先出现时，pool 的 key 项残留而凭据已删 → 重装 ghost key | 中高 | 修 | key 列表搜索限定在 `- id: dsh-ustc-provider-manager` 块内；夹具含前置的其它插件 keys |
+| `-Profile '..\..\evil'` 会清理 profiles 外的文件 | 低 | 修 | 只接受裸 profile 名（含分隔符或 `.`/`..` 即 exit 3） |
+| cleanup 单行 flow 凭据 `refs: { … }` 静默漏删（报 0 refs、exit 0） | 中高 | 修 | 解析 flow 映射、按名重建；`refs: {}` 保持映射 |
+| rollback 省略 `-Provider` 静默回落到硬编码 `ustc-flh`（真实副本上把 `ustc-wjh` 改成 `ustc-flh`） | 中低 | 修 | `-Provider` 必填，缺省 exit 2 且不改文件 |
+| LF 输入被整文件改写为 CRLF；同秒备份互相覆盖 | 低 | 待办 | 记录 |
+
+**rollback 复核 16/18 通过**（真实 688 行副本）：多 provider 含 models 5/5 exit 0；真写 ustc-flh 只改 1 行、model 保留、其它 profile SHA 不变、`.bak` SHA=原件；home 层遮挡 exit 6 且两侧不变；只读 exit 6 且 SHA 不变；空格/非 ASCII 路径 exit 0；cwd 同名诱饵未改；两次并发双 exit 0。
+
+**cleanup 复核**：整项删 key、空表 `[]`/`{}`/`refs: {}`、用户行/注释/flow 行保留、dry-run 零写、只读 exit 1 不动凭据、5 路并发与单次运行逐字节相同。真实 `%USERPROFILE%\.dsh` 零写入（无任何 `.bak-*`）。
+
+号池单测 159 → **162**。
+
+**第三十五轮判定：1 个高危 -> 连续无高危 0/3**

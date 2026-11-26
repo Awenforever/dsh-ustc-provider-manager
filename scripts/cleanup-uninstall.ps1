@@ -1,12 +1,21 @@
 # Remove what uninstalling the pool plugin leaves behind: the provider rows it wrote, the
 # key list it persisted, and the credentials it created. Run AFTER "dsh plugin remove".
 #
-# Only block-style entries whose enclosing key is ustc-<id>: are removed. A comment that
-# mentions a pool ref, or a flow-style mapping on one line, is reported instead of edited.
+# Only block-style provider entries whose enclosing key is ustc-<id>: are removed. A comment
+# that mentions a pool ref, or a flow-style provider mapping, is reported instead of edited.
 #
-# The credential store is shared by every profile under this DSH_HOME: a ref another
-# profile still references is KEPT, because deleting it turns that profile into
-# MISSING_CREDENTIAL on every request with nothing on screen to explain why.
+# The credential store is shared by every profile under this DSH_HOME and by the home layer.
+# A ref still referenced anywhere else is KEPT: deleting it turns that profile into
+# MISSING_CREDENTIAL with nothing on screen to explain why. Both the block form
+#
+#     refs:
+#       USTC_POOL_K1_API_KEY: sk-...
+#
+# and the single-line flow form the host sometimes writes
+#
+#     refs: { USTC_POOL_K1_API_KEY: sk-... }
+#
+# are understood; a flow map is rebuilt without the removed keys.
 #
 # Usage:  powershell -File cleanup-uninstall.ps1 -Profile desktop [-DryRun]
 param(
@@ -26,9 +35,30 @@ function Get-Indent([string]$text) {
   return 0
 }
 
+function Get-CredentialRefs([string]$path) {
+  $names = @()
+  if (-not (Test-Path -LiteralPath $path)) { return $names }
+  foreach ($line in [IO.File]::ReadAllLines($path)) {
+    if ($line.TrimStart().StartsWith('#')) { continue }
+    if ($line -match '^\s*refs:\s*\{(.*)\}\s*$') {
+      foreach ($pair in ($Matches[1] -split ',')) {
+        if ($pair -match '^\s*([A-Za-z0-9_.-]+)\s*:') { $names += $Matches[1] }
+      }
+      continue
+    }
+    if ($line -match '^\s*([A-Za-z0-9_.-]+)\s*:') { $names += $Matches[1] }
+  }
+  return $names
+}
+
 if ($Profile -eq "") {
   Write-Host 'refusing to run without -Profile: name the profile whose patch to clean.' -ForegroundColor Red
   exit 2
+}
+# A bare profile name only. "..\..\evil" used to clean a patch outside profiles/.
+if ($Profile -match '[\\/]' -or $Profile -match '^\.\.?$') {
+  Write-Host ('refusing a profile that is a path: ' + $Profile) -ForegroundColor Red
+  exit 3
 }
 
 $dshHome = Resolve-DshHome
@@ -71,17 +101,22 @@ for ($i = 0; $i -lt $lines.Count; $i++) {
   for ($j = $target; $j -le $end; $j++) { if (-not $drop[$j]) { $drop[$j] = $true; $removed += 1 } }
 }
 
-# The plugin also persisted its key list. Leaving it means a reinstall inherits ghost keys
-# whose credentials are gone, and every request then fails with MISSING_CREDENTIAL.
-$kept = New-Object System.Collections.Generic.List[string]
 $dropItem = @{}
-$inKeys = $false
-$keysIndent = -1
 $keysStart = -1
+$keysIndent = -1
 $keysEnd = -1
+$pluginStart = -1
+$pluginIndent = -1
 for ($i = 0; $i -lt $lines.Count; $i++) {
-  if ($drop[$i]) { continue }
-  if ($lines[$i] -match '^(\s*)keys:\s*$') { $keysIndent = $Matches[1].Length; $keysStart = $i; break }
+  if ($lines[$i] -match '^(\s*)-\s*id:\s*dsh-ustc-provider-manager\s*$') { $pluginStart = $i; $pluginIndent = $Matches[1].Length; break }
+}
+if ($pluginStart -ge 0) {
+  for ($i = $pluginStart + 1; $i -lt $lines.Count; $i++) {
+    if ($drop[$i]) { continue }
+    if ($lines[$i].Trim() -eq '') { continue }
+    if ($lines[$i] -match '^(\s*)-\s*id:' -and (Get-Indent $lines[$i]) -le $pluginIndent) { break }
+    if ($lines[$i] -match '^(\s*)keys:\s*$') { $keysIndent = $Matches[1].Length; $keysStart = $i; break }
+  }
 }
 if ($keysStart -ge 0) {
   for ($i = $keysStart + 1; $i -lt $lines.Count; $i++) {
@@ -89,21 +124,15 @@ if ($keysStart -ge 0) {
     if ((Get-Indent $lines[$i]) -le $keysIndent) { break }
     $keysEnd = $i
   }
-  $itemStart = -1
-  $itemIndent = -1
-  $dropItem = @{}
   $pendingStart = -1
-  $pendingIndent = -1
   $pendingHasPool = $false
   for ($i = $keysStart + 1; $i -le $keysEnd; $i++) {
     $line = $lines[$i]
-    $isItem = $line -match '^(\s*)-\s'
-    if ($isItem) {
+    if ($line -match '^(\s*)-\s') {
       if ($pendingStart -ge 0 -and $pendingHasPool) {
         for ($j = $pendingStart; $j -lt $i; $j++) { $dropItem[$j] = $true }
       }
       $pendingStart = $i
-      $pendingIndent = Get-Indent $line
       $pendingHasPool = $line -match 'USTC_POOL_'
       continue
     }
@@ -114,61 +143,57 @@ if ($keysStart -ge 0) {
   }
   if ($dropItem.Count -gt 0) { $removed += $dropItem.Count }
 }
+
+$kept = New-Object System.Collections.Generic.List[string]
 for ($i = 0; $i -lt $lines.Count; $i++) {
   if ($drop[$i] -or $dropItem[$i]) { continue }
   $kept.Add($lines[$i])
 }
-# An emptied list must stay a list, or the host reads null and the key list disappears.
 for ($i = 0; $i -lt $kept.Count; $i++) {
-  if ($kept[$i] -match '^(\s*)keys:\s*$') {
-    $indent = $Matches[1].Length
-    $hasChild = $false
-    for ($j = $i + 1; $j -lt $kept.Count; $j++) {
-      if ($kept[$j].Trim() -eq '') { continue }
-      if ((Get-Indent $kept[$j]) -le $indent) { break }
-      $hasChild = $true
-      break
+  foreach ($key in @('keys', 'providers')) {
+    if ($kept[$i] -match ('^(\s*)' + $key + ':\s*$')) {
+      $indent = $Matches[1].Length
+      $hasChild = $false
+      for ($j = $i + 1; $j -lt $kept.Count; $j++) {
+        if ($kept[$j].Trim() -eq '') { continue }
+        if ((Get-Indent $kept[$j]) -le $indent) { break }
+        $hasChild = $true
+        break
+      }
+      if (-not $hasChild) {
+        if ($key -eq 'keys') { $kept[$i] = $kept[$i].TrimEnd() + ' []' } else { $kept[$i] = $kept[$i].TrimEnd() + ' {}' }
+      }
     }
-    if (-not $hasChild) { $kept[$i] = $kept[$i].TrimEnd() + ' []' }
-  }
-  if ($kept[$i] -match '^(\s*)providers:\s*$') {
-    $indent = $Matches[1].Length
-    $hasChild = $false
-    for ($j = $i + 1; $j -lt $kept.Count; $j++) {
-      if ($kept[$j].Trim() -eq '') { continue }
-      if ((Get-Indent $kept[$j]) -le $indent) { break }
-      $hasChild = $true
-      break
-    }
-    if (-not $hasChild) { $kept[$i] = $kept[$i].TrimEnd() + ' {}' }
   }
 }
 
 $credFile = Join-Path $dshHome '.credentials.yaml'
-$poolRefs = @()
-if (Test-Path -LiteralPath $credFile) {
-  foreach ($refLine in ([IO.File]::ReadAllLines($credFile) | Where-Object { $_ -match '^\s*USTC_POOL_' })) {
-    $poolRefs += (($refLine -split ':')[0]).Trim()
-  }
-}
+$poolRefs = @(Get-CredentialRefs $credFile | Where-Object { $_ -like 'USTC_POOL_*' })
 
 $stillUsed = @{}
-$profilesRoot = Join-Path $dshHome 'profiles'
-if ($poolRefs.Count -gt 0 -and (Test-Path -LiteralPath $profilesRoot)) {
-  foreach ($refName in $poolRefs) {
-    $users = @()
+if ($poolRefs.Count -gt 0) {
+  $candidates = @()
+  $profilesRoot = Join-Path $dshHome 'profiles'
+  if (Test-Path -LiteralPath $profilesRoot) {
     foreach ($other in (Get-ChildItem -LiteralPath $profilesRoot -Directory -ErrorAction SilentlyContinue)) {
       if ($other.Name -eq $Profile) { continue }
-      $otherPatch = Join-Path $other.FullName 'cordis.patch.yml'
-      if (-not (Test-Path -LiteralPath $otherPatch)) { continue }
-      $pattern = 'apiKeyEnv:\s*' + [regex]::Escape($refName) + '\s*$'
-      $hit = [IO.File]::ReadAllLines($otherPatch) | Where-Object { $_ -match $pattern }
-      if ($hit) { $users += $other.Name }
+      $candidates += (Join-Path $other.FullName 'cordis.patch.yml')
     }
-    if ($users.Count -gt 0) {
-      $stillUsed[$refName] = $users
-      Write-Host ('keeping ' + $refName + ': still referenced by ' + ($users -join ', '))
+  }
+  $homePatch = Join-Path $dshHome 'cordis.patch.yml'
+  if (Test-Path -LiteralPath $homePatch) { $candidates += $homePatch }
+  foreach ($refName in $poolRefs) {
+    # Substring, not a line pattern: the name may be quoted, inside a flow map, or part of a
+    # keys: entry. Keeping a secret that is no longer used is harmless; deleting one that is
+    # still used breaks a whole profile with MISSING_CREDENTIAL.
+    foreach ($candidate in $candidates) {
+      if (-not (Test-Path -LiteralPath $candidate)) { continue }
+      if (([IO.File]::ReadAllText($candidate)).Contains($refName)) {
+        if (-not $stillUsed.ContainsKey($refName)) { $stillUsed[$refName] = @() }
+        $stillUsed[$refName] += (Split-Path (Split-Path $candidate -Parent) -Leaf)
+      }
     }
+    if ($stillUsed.ContainsKey($refName)) { Write-Host ('keeping ' + $refName + ': still referenced by ' + (($stillUsed[$refName] | Select-Object -Unique) -join ', ')) }
   }
 }
 
@@ -192,33 +217,40 @@ if ($removed -gt 0) {
 }
 if ($dropRefs.Count -gt 0) {
   Copy-Item -LiteralPath $credFile -Destination ($credFile + '.bak-cleanup-' + $stamp) -Force
-  $rest = [IO.File]::ReadAllLines($credFile) | Where-Object {
-    $name = (($_ -split ':')[0]).Trim()
-    -not ($dropRefs -contains $name)
+  $out = New-Object System.Collections.Generic.List[string]
+  foreach ($line in [IO.File]::ReadAllLines($credFile)) {
+    if ($line -match '^(\s*)refs:\s*\{(.*)\}\s*$') {
+      $indent = $Matches[1]
+      $body = $Matches[2]
+      $keptPairs = @()
+      foreach ($pair in ($body -split ',')) {
+        if ($pair.Trim() -eq '') { continue }
+        if ($pair -match '^\s*([A-Za-z0-9_.-]+)\s*:') {
+          if ($dropRefs -contains $Matches[1]) { continue }
+        }
+        $keptPairs += $pair.Trim()
+      }
+      if ($keptPairs.Count -eq 0) { $out.Add($indent + 'refs: {}') }
+      else { $out.Add($indent + 'refs: { ' + ($keptPairs -join ', ') + ' }') }
+      continue
+    }
+    if ($line -match '^\s*([A-Za-z0-9_.-]+)\s*:' -and ($dropRefs -contains $Matches[1])) { continue }
+    $out.Add($line)
   }
-  # An empty mapping must stay a mapping: a bare "refs:" parses as null and every later
-  # credential write fails with "Expected YAML collection at refs".
-  $fixed = New-Object System.Collections.Generic.List[string]
-  $restArr = @($rest)
-  for ($i = 0; $i -lt $restArr.Count; $i++) {
-    $line = $restArr[$i]
-    if ($line -match '^(\s*)refs:\s*$') {
-      $indent = Get-Indent $line
+  for ($i = 0; $i -lt $out.Count; $i++) {
+    if ($out[$i] -match '^(\s*)refs:\s*$') {
+      $indent = $Matches[1].Length
       $hasChild = $false
-      for ($j = $i + 1; $j -lt $restArr.Count; $j++) {
-        if ($restArr[$j].Trim() -eq '') { continue }
-        if ((Get-Indent $restArr[$j]) -le $indent) { break }
+      for ($j = $i + 1; $j -lt $out.Count; $j++) {
+        if ($out[$j].Trim() -eq '') { continue }
+        if ((Get-Indent $out[$j]) -le $indent) { break }
         $hasChild = $true
         break
       }
-      if (-not $hasChild) {
-        $fixed.Add($line.TrimEnd() + ' {}')
-        continue
-      }
+      if (-not $hasChild) { $out[$i] = $out[$i].TrimEnd() + ' {}' }
     }
-    $fixed.Add($line)
   }
-  [IO.File]::WriteAllLines($credFile, $fixed, $utf8)
+  [IO.File]::WriteAllLines($credFile, $out, $utf8)
   Write-Host ('rewrote ' + $credFile)
 }
 Write-Host 'done'
