@@ -11,14 +11,13 @@
 
 - `used` / `limit`（来自 quota 快照，30s 一次）
 - `ratio = used / limit`
-- `burnRate = d(used)/dt`（用最近 10 分钟的两点差分，带指数平滑）
+- `burnRate`：相邻两次预算轮询（约 30s）的 `d(used)/dt`，按 `burnRateSmoothing`（默认 0.4）做指数平滑；轮询失败或回拨时保留上一次的速率
 - `ttw = (limit - used) / burnRate`（time-to-wall，秒）
 
 **"即将撞墙"判定**（满足任一即迁移）：
 
-1. `ratio >= 0.90` —— 绝对下限，与 pool 的 wallFraction 一致；
-2. `ttw <= lookahead`，其中
-   `lookahead = max(90s, 3 × p95(requestLatency) + 上次重试耗时)`
+1. `ratio > wallFraction`（默认 0.9，**严格大于**：恰好 90% 不算撞墙）—— 绝对下限；
+2. `ttw <= lookaheadMs`（默认固定 90s，可用 pool 配置覆盖；不用请求延迟估算）
    —— 留出"当前请求 + 1 次重试 + 一次模型往返"的余量；
 3. 收到 `QUOTA`/`RATE_LIMIT` 错误 —— 立即迁移（已有逻辑）。
 
@@ -30,7 +29,7 @@
 
 - 会话在 pool 里的 sticky 绑定失效（unbind），下一次 `admit()` 选当前最闲且未接近墙的 key；
 - 同一 session、同一历史、同一模型，用户无感；
-- 记录 `migration` 日志（session、from、to、ttw、ratio）。
+- 记录最近一次迁移（`pool.lastMigration`，内存态；`/state.migration` 暴露 from/to/reason/ratio/ttwMs 与目标侧 toRatio/toTtwMs，不写日志事件）。
 
 ## 数据来源
 
