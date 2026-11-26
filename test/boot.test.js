@@ -2031,7 +2031,12 @@ test('a request waits for a busy key instead of failing', async (t) => {
     { status: 200, headers: { 'content-type': 'text/event-stream' } })
   try {
     apply(ctx, { keys: [{ id: 'w1', label: 'w1', credential: 'USTC_W1_API_KEY', concurrency: 1 }], managed: true, queueTimeoutMs: 3_000 })
+    // The breaker is module-wide state; an earlier test in this file may have left it open.
+    if (typeof ctx.__resetFuseForTest === 'function') ctx.__resetFuseForTest()
+    // Keys are configured by the settle path, which may run a turn later.
+    await new Promise((resolve) => setTimeout(resolve, 60))
     const pool = ctx.__poolForTest
+    assert.equal(pool.keys.length, 1, 'the key must be configured before the slot is held')
     // Occupy the only slot, then free it while the request is queued.
     pool.record(pool.keys[0], Date.now())
     setTimeout(() => pool.release('w1'), 150)
