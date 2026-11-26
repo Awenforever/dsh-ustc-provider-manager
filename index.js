@@ -1524,6 +1524,9 @@ async function syncProviderRow(action) {
     for (const key of pool.keys) {
       if (shouldStop !== null && shouldStop() === true) return
       if (typeof key.credential !== 'string' || !key.credential.startsWith(POOL_REF_PREFIX)) continue
+      // The key may have been deleted after this loop started; re-check before writing a row
+      // that would then point at a credential nobody has.
+      if (!pool.keys.some((live) => live.id === key.id)) continue
       const result = await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential })
       if (result.ok) fixed += 1
       else note({ kind: 'provider-row-skipped', id: key.id, reason: result.reason })
@@ -1745,6 +1748,8 @@ async function syncProviderRow(action) {
       await adoptOrphans(() => cancelled).catch((error) => {
         note({ kind: 'orphans-skipped', reason: String(error && error.message || error).slice(0, 120) })
       })
+      if (cancelled) return
+      await withdrawOrphanedRows(() => cancelled).catch(() => { /* cosmetic */ })
     })()
       return () => {
         cancelled = true

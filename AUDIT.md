@@ -1535,3 +1535,19 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 这样把「一次误判 → 某 profile 全线 MISSING_CREDENTIAL」降级为「残留一个已废弃的密钥」。两类代价不对称，默认值应偏向后者。
 
 同时清掉两处死代码：`index.js` 里 `pendingWithdrawTimer` 及其 apply 内取消逻辑（`withdrawPoolRows` 已在第 34 轮删除，这两行会让人误以为卸载会清理 provider 行）。
+
+### 第三十六轮 audit36-runtime（0 高危）v0.4.116
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| `withdrawOrphanedRows` 只挂 slow-path：热重载/重装（configEditor 已就绪）走 fast-path，stale 的 `ustc-ghost` 行保留 → 卸载重装不重启时死 provider 行仍在模型选择器 | 中高 | 修 | fast-path 的 settle 分支同样调用 sweep |
+| backfill 在飞时 DELETE 同一 key：DELETE 返回 ok、凭据已删，backfill 把 provider 行写回；若这是最后一把 key，下次启动 `configuredKeys.length===0` 直接 return → 行永久残留且指向已删凭据 | 中 | 修 | backfill 每写一行前重新确认该 key 仍在 `pool.keys` 中 |
+| `/hold` dispose 只清 timer 不 release inflight → 该 key 到进程重启前 `hardBlocked:"busy"`（仅 `debug:true`） | 中低 | 待办 | 记录 |
+| 写锁在 `readBody` 之前获取且 body 无自有超时：慢客户端可阻塞所有 key 写至 Node requestTimeout（默认 300s） | 中低 | 待办 | 记录 |
+| 进程内 `sharedPools` 让两次 apply 共享同一 pool；第二个实例的 keys 覆盖第一个 | 中（边界外） | 记录 | 桌面一进程一 profile |
+
+复核通过：`withWriteLock` 单进程内确串行、客户端中止后锁释放（1220ms 内队列继续）无永久死锁；`/keys` 与 `/state` 字段满足额度卡与面板消费（含 fuse/orphans/version）；`pendingWithdrawTimer`/`scheduleRowWithdrawal`/`withdrawPoolRows` 在现行运行时代码中已不存在。
+
+号池单测 163/163。
+
+**第三十六轮判定：0 个高危 -> 连续无高危 1/3**
