@@ -1449,3 +1449,11 @@ warning: the payload wrote no marker within 180 s
 号池单测 156 → **157**。
 
 **第三十四轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 事故：池仓库 `.git` plumbing 被掏空（已恢复）
+
+**现象**：`git` 在 pool 仓库报 `fatal: not a git repository`。检查发现 `.git` 下只剩 `objects/` 与 `refs/`，`HEAD`、`config`、`index`、`hooks/`、`info/`、`logs/`、`description`、`COMMIT_EDITMSG`、`FETCH_HEAD` 全部消失。`.git` 目录 LastWriteTime 07:55。同一时刻 quota 仓库完全正常。
+
+**恢复**：`objects/`（636 个对象）与 `refs/heads/main`（6f6a138）完好，重建 `HEAD`（`ref: refs/heads/main`）与最小 `config` 后 `git log` 正常，`rev-list --count HEAD` = 83 → 历史无丢失。随后 `git reset` 重建 index，工作树 8 个改动如常提交（0.4.112，84 commits）。备份在 `%TEMP%\gitbak-8f4ddd`。
+
+**原因未确定**。当时我在跑 rollback/cleanup 的夹具测试（都写临时 DSH_HOME），没有任何命令直接指向 `.git`。记录在此以便复发时对照；后续凡涉及删除的脚本，一律先确认目标为绝对路径且不在 `.git` 内。
