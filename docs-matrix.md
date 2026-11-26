@@ -62,11 +62,11 @@
 | 401/403 | 长冷却该 key + 换 key 重试 | C: retryable |
 | 402 QUOTA | 冷却 + 换 key | C: retryable |
 | 429 | 冷却 + 换 key | C: retryable |
-| 5xx | 换 key 重试（上限 4 轮） | C: /^HTTP_5/ |
+| 5xx | 换 key 重试（轮数 = 池大小，选中的 key 被 `exclude` 排除） | C: /^HTTP_5/ |
 | TRANSPORT | 换 key 重试 | C: retryable |
 | **已产出内容后再失败** | **绝不换 key 重试**（避免重复内容），直接抛错 | C: yielded>0 |
 | 调用方 abort | 抛 ABORTED，释放名额 | C: attempt / finally |
-| 4 轮都失败 | 抛最后一个错误，带 code | C: streamImpl |
+| 所有 key 都试过 | 抛最后一个错误，带 code | C: streamImpl |
 | 全部 key 不可用 | NO_KEY 错误，用户可见 | C: exhausted |
 
 ## E. 配置/策略边界
@@ -77,7 +77,7 @@
 | budgetFreshMs ≤0 | 回退 120s | 同上 |
 | lookaheadMs <0 | 回退 90s | C: 构造器 |
 | 单窗口 limit ≤0 或非数字 | 跳过该窗口 | C: updateBudgets |
-| 采样时间倒退 | 分母 max(1, Δt) | C: updateBudgets |
+| 采样时间倒退 | 本次不更新速率（`measuredDt=null`，保留上一次 `burnRate`，`budgetAt` 不前进） | C: updateBudgets |
 
 ## F. 上游/协议
 
