@@ -1640,3 +1640,26 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 号池单测 166 → 166（新增 1 条、修正 1 条夹具）。
 
 **第四十轮判定：0 个高危（本机）-> 连续无高危 1/3**
+
+### 第四十一轮 audit41-degrade（0 高危）v0.4.123
+
+四种「额度卡不可用」形态，每种都经**真 adapter → 真 TCP 上游**发真实模型请求（3 把 key，先串行 3 次再并发 2 次）：
+
+| 形态 | 请求 | 上游 | key 使用 | budgetPoll |
+|---|---|---|---|---|
+| A 未安装（端口不监听） | **5/5 成功** | 5 次 POST | 2/2/1 | `quota-unreachable` |
+| B 404 | **5/5 成功** | 5 次 | 三把全用到 | `quota-404` |
+| C 500 | **5/5 成功** | 5 次 | 三把全用到 | `quota-500` |
+| D 截断 JSON / 条目畸形 | **5/5 成功** | 5 次 | 三把全用到 | `Unexpected end of JSON input` |
+
+四形态下三把 key 全部 `eligible`（`hard/softBlocked=null`）、**0 次 NO_KEY、0 次 RATE_LIMIT**、熔断 `pass/0`、进程 exit 0。
+更严的一组：三把 key 先全推到 96.7% 墙，再关掉额度服务 —— 请求仍成功（**全墙降级也不拒单**）。
+
+| 发现 | 严重度 | 裁决 |
+|---|---|---|
+| `quota-unreachable` 分支只写 `/state.budgetPoll`，无事件日志（面板仍显示不可用） | 低 | 修：补 `budget-poll-failed` 事件 |
+| 167 单测只覆盖 200 快照形状，无「额度缺失时请求仍成功」的请求级断言 | 低 | 修：新增 boot 用例（quota 路由 ECONNREFUSED，断言请求成功且到达上游） |
+
+号池单测 167 → **168**。
+
+**第四十一轮判定：0 个高危 -> 连续无高危 2/3**

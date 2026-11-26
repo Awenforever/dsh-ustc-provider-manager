@@ -2054,3 +2054,43 @@ test('a request waits for a busy key instead of failing', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('requests still succeed when the quota plugin is missing', async (t) => {
+  // The pool's promise is "never refuses while a key is usable". If a missing or broken
+  // quota plugin could refuse traffic, the promise would fail exactly when it matters most.
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-d1': { displayName: 'd1', baseURL: 'https://degrade.test/', apiKeyEnv: 'USTC_D1_API_KEY' },
+      'ustc-d2': { displayName: 'd2', baseURL: 'https://degrade.test/', apiKeyEnv: 'USTC_D2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_D1_API_KEY', 'sk-d1')
+  ctx.credentials.set('USTC_D2_API_KEY', 'sk-d2')
+  const realFetch = globalThis.fetch
+  let upstreamCalls = 0
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/plugins/dsh-ustc-quota/')) throw new Error('connect ECONNREFUSED')
+    upstreamCalls += 1
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'd1', label: 'd1', credential: 'USTC_D1_API_KEY' },
+      { id: 'd2', label: 'd2', credential: 'USTC_D2_API_KEY' },
+    ], managed: true })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let text = ''
+    for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'degrade-1' })) {
+      if (chunk && chunk.type === 'text-delta') text += chunk.text || ''
+    }
+    assert.equal(text.includes('ok'), true, 'the request must be served without quota data, got ' + JSON.stringify(text))
+    assert.ok(upstreamCalls > 0, 'the request must reach upstream')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

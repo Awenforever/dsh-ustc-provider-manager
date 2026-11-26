@@ -1006,6 +1006,7 @@ export function apply(ctx, config = {}) {
       if (response === null) {
         const reason = 'quota-unreachable'
         budgetPollState = { at: Date.now(), ok: false, reason, keys: 0 }
+        if (changed) note({ kind: 'budget-poll-failed', message: reason })
         return { skipped: reason }
       }
       if (!response.ok) {
