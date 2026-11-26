@@ -50,12 +50,16 @@ $profilesRoot = Join-Path $dshHome 'profiles'
 $targets = @()
 if (Test-Path -LiteralPath $homePatch) { $targets += $homePatch }
 if ($Profile -ne '') {
+  # An explicit path (absolute, or containing a separator) is taken as given; a bare name
+  # is looked up under $DSH_HOME/profiles only. Resolving against the current directory
+  # first meant a folder named "desktop" in the cwd was edited instead of the real profile.
+  $isExplicitPath = [IO.Path]::IsPathRooted($Profile) -or $Profile.Contains('\') -or $Profile.Contains('/')
   $asPath = $Profile
-  if (-not (Test-Path -LiteralPath $asPath) -and (Test-Path -LiteralPath $profilesRoot)) {
+  if (-not $isExplicitPath) {
     $asPath = Join-Path $profilesRoot $Profile
   }
   if (-not (Test-Path -LiteralPath $asPath)) {
-    Write-Error ('profile not found as a path or under profile root: ' + $Profile)
+    Write-Error ('profile not found (a bare name is looked up under ' + $profilesRoot + '): ' + $Profile)
     exit 3
   }
   $candidate = if ((Get-Item -LiteralPath $asPath -Force).PSIsContainer) { Join-Path $asPath 'cordis.patch.yml' } else { $asPath }

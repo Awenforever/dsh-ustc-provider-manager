@@ -133,3 +133,66 @@ test('the rollback script leaves other profiles byte-identical', async () => {
   assert.equal(bareStatus, 2, 'a run without -Profile must refuse')
   assert.equal(readFileSync(patch, 'utf8'), before2, 'the refusal must not change anything')
 })
+
+test('the cleanup keeps a credential another profile still uses', async () => {
+  // The credential store is shared by every profile under one DSH_HOME. Deleting a ref
+  // another profile references turns that profile into MISSING_CREDENTIAL on every
+  // request, with nothing on screen to explain why.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'cleanup4-'))
+  for (const profile of ['desktop', 'web']) mkdirSync(path.join(home, 'profiles', profile), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: dsh-ustc-provider-manager',
+    '  config:',
+    '    keys:',
+    '      - id: k1',
+    '        credential: USTC_POOL_K1_API_KEY',
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      ustc-k1:',
+    '        apiKeyEnv: USTC_POOL_K1_API_KEY',
+    '      ustc-shared:',
+    '        apiKeyEnv: USTC_POOL_SHARED_API_KEY',
+  ].join('\n'))
+  const web = path.join(home, 'profiles', 'web', 'cordis.patch.yml')
+  writeFileSync(web, '- id: llm-pi-ai\n  config:\n    providers:\n      ustc-shared:\n        apiKeyEnv: USTC_POOL_SHARED_API_KEY\n')
+  const webBefore = readFileSync(web, 'utf8')
+  const creds = path.join(home, '.credentials.yaml')
+  writeFileSync(creds, 'refs:\n  USTC_POOL_K1_API_KEY: sk-1\n  USTC_POOL_SHARED_API_KEY: sk-shared\n')
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  const rest = readFileSync(creds, 'utf8')
+  assert.ok(rest.includes('USTC_POOL_SHARED_API_KEY'), 'a ref another profile uses must survive: ' + rest)
+  assert.equal(rest.includes('USTC_POOL_K1_API_KEY'), false, 'the unused pool ref must go')
+  assert.equal(readFileSync(web, 'utf8'), webBefore, 'the other profile must not be touched')
+  const patch = readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes('keys: []'), 'an emptied key list must stay a list: ' + patch)
+  assert.ok(patch.includes('providers: {}'), 'an emptied provider table must stay a mapping')
+  assert.equal(patch.includes('- id: k1'), false, 'a ghost key must not survive the cleanup')
+})
+
+test('a bare profile name never resolves against the working directory', async () => {
+  // Resolving -Profile against the cwd first meant a folder named "desktop" in the cwd was
+  // edited instead of the real profile, and the script reported success.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'profres-'))
+  const cwd = mkdtempSync(path.join(tmpdir(), 'profres-cwd-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  mkdirSync(path.join(cwd, 'desktop'), { recursive: true })
+  const block = ['- id: agent-default-model', '  config:', '    provider: ustc-lb', '    model: m', ''].join('\n')
+  const pi = ['- id: llm-pi-ai', '  config:', '    providers:', '      ustc-direct:', '        apiKeyEnv: USTC_API_KEY', ''].join('\n')
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), block + pi)
+  const decoy = path.join(cwd, 'desktop', 'cordis.patch.yml')
+  writeFileSync(decoy, block)
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'ustc-direct'], { cwd, env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  assert.ok(readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8').includes('provider: ustc-direct'), 'the real profile must be rolled back')
+  assert.ok(readFileSync(decoy, 'utf8').includes('provider: ustc-lb'), 'a same-named directory in the cwd must not be touched')
+})

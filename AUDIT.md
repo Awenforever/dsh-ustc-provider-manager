@@ -1433,3 +1433,19 @@ warning: the payload wrote no marker within 180 s
 号池单测 155 → **156**。
 
 夹具编写中修正了两处我自己的误解：脚本按 `- id: llm-*` 识别 pi-ai 块（不是 `dsh-llm-pi-ai`）；`Test-NetConnection` 式的「看起来对」不能代替真的跑一遍。
+
+### 第三十四轮 audit34-scripts（1 高危，全修）v0.4.112
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **清理脚本删除共享凭据**：凭据文件由同一 DSH_HOME 下所有 profile 共享，脚本删前不查其它 profile → 另一 profile 全部 `MISSING_CREDENTIAL`，exit 0 无提示 | **高** | 修 | 删前扫描 `profiles/*/cordis.patch.yml` 是否仍引用该 ref；仍被引用则保留并打印「keeping … used by web」 |
+| **`withdrawPoolRows` 从不生效**：卸载后 5s/30s `editor.edit` 仍抛 `HMR transactions cannot be nested`（实测）；我加的「重载取消」两行落在文件头注释里，从未执行 | 中高 | 修 | 删除该机制（做不到就不假装）；改为**启动时** `withdrawOrphanedRows()`：仅当配置有非空 key 列表时，删除不在列表中的 pool 行 |
+| 清理脚本不删插件持久化的 key 列表 → 重装继承 ghost key，启用后全请求 `MISSING_CREDENTIAL` | 中高 | 修 | 整项删除 `credential: USTC_POOL_*` 的列表项；空表写成 `keys: []`，空 provider 表写成 `providers: {}` |
+| 回滚脚本 `-Profile` 先按 CWD 解析：cwd 有同名 `desktop/` 时改错文件仍 exit 0 | 中 | 修 | 裸名字只在 `$DSH_HOME/profiles` 下查找；含分隔符或绝对路径才按路径处理 |
+| 清理脚本只读时不退出非零、LF 整文件转 CRLF、同秒备份相撞、`providers:` 留 null | 低 | 部分修 | 空 `providers:` 写 `{}`；其余记录待办 |
+
+实测通过：cleanup 在真实 desktop 副本（708 行）上只删 2 个 pool 块 → 688 行，5 个用户 provider、5 条用户 ref、records 全保留、YAML 可解析；rollback 主路径只改目标 profile 的 provider 行，model 与其它 profile 逐字节不变，退出码 2/3/0/6/0 全符。
+
+号池单测 156 → **157**。
+
+**第三十四轮判定：1 个高危 -> 连续无高危 0/3**
