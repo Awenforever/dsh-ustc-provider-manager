@@ -214,6 +214,8 @@ export function apply(ctx, config = {}) {
   // Debug drills may outlive a reload; clear them so a torn-down instance is not kept
   // alive by a two-minute timer that still holds a pool reference.
   const holdTimers = new Set()
+  // Inflight counts a drill acquired; dispose must give them back.
+  const heldCounts = new Map()
   const debugRoutes = config.debug === true
   const queueTimeoutMs = Number.isFinite(config.queueTimeoutMs) && config.queueTimeoutMs >= 0
     ? config.queueTimeoutMs
@@ -1864,6 +1866,10 @@ async function syncProviderRow(action) {
       // A /hold drill keeps a pool reference until its timer fires; drop those now.
       for (const holdTimer of holdTimers) clearTimeout(holdTimer)
       holdTimers.clear()
+      for (const [heldId, heldCount] of heldCounts) {
+        for (let i = 0; i < heldCount; i += 1) pool.release(heldId)
+      }
+      heldCounts.clear()
     }
   }, 'dsh-ustc-provider-manager: budget poller')
 
@@ -2136,9 +2142,11 @@ async function syncProviderRow(action) {
       for (let i = 0; i < count; i += 1) pool.record(key, now)
       const holdTimer = setTimeout(() => {
         holdTimers.delete(holdTimer)
+        heldCounts.delete(key.id)
         for (let i = 0; i < count; i += 1) pool.release(key.id)
       }, ms)
       holdTimers.add(holdTimer)
+      heldCounts.set(key.id, (heldCounts.get(key.id) || 0) + count)
       json(response, { ok: true, id, held: count, ms, inflight: key.inflight })
     },
   }), 'dsh-ustc-provider-manager: hold route')
@@ -2380,6 +2388,16 @@ async function syncProviderRow(action) {
     const chunks = []
     let bytes = 0
     let tooLarge = false
+    // The caller may hold the write lock while we wait; a stalled client must not be able to
+    // block every key write until the host's own request timeout (300s by default).
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(bodyTimer)
+      resolve(value)
+    }
+    const bodyTimer = setTimeout(() => finish(null), 10_000)
     request.on('data', (chunk) => {
       if (tooLarge) return
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
@@ -2388,14 +2406,14 @@ async function syncProviderRow(action) {
       if (bytes > 64_000) { tooLarge = true; chunks.length = 0 }
     })
     request.on('end', () => {
-      if (tooLarge) { resolve({ __tooLarge: true }); return }
+      if (tooLarge) { finish({ __tooLarge: true }); return }
       // Decode once: per-chunk decoding turns a split multi-byte character into U+FFFD
       // and silently corrupts a CJK label or secret.
       let raw = ''
-      try { raw = Buffer.concat(chunks).toString('utf8') } catch { resolve(null); return }
-      try { resolve(JSON.parse(raw === '' ? '{}' : raw)) } catch { resolve(null) }
+      try { raw = Buffer.concat(chunks).toString('utf8') } catch { finish(null); return }
+      try { finish(JSON.parse(raw === '' ? '{}' : raw)) } catch { finish(null) }
     })
-    request.on('error', () => resolve(null))
+    request.on('error', () => finish(null))
   })
 
   ctx.effect(() => ctx.webServer.register({

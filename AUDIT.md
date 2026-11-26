@@ -1551,3 +1551,12 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 号池单测 163/163。
 
 **第三十六轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 第三十七轮：两条中低已修（0.4.117）
+
+| 问题 | 处置 |
+|---|---|
+| `/hold` dispose 只清 timer 不 release inflight → 该 key 到进程重启前 `hardBlocked:"busy"` | 记录 `heldCounts`，dispose 时逐个 `pool.release` 并清空 |
+| 写锁在 `readBody` 之前获取，body 无自有超时 → 慢客户端可阻塞所有 key 写至 Node 300s | `readBody` 加 10s 自带超时（`finish(null)`），到期释放锁并返回「body 无效」 |
+
+单测 163/163。
