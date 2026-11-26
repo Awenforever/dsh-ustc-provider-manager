@@ -107,6 +107,30 @@ function Get-DeclaredProviders {
   return $found
 }
 
+function Get-DeclaredModels {
+  param([string]$Path, [string]$ProviderName)
+  $found = @()
+  try { $fileLines = [IO.File]::ReadAllLines($Path) } catch { return $found }
+  $inPi = $false
+  $inProvider = $false
+  $providerIndent = -1
+  $inModels = $false
+  foreach ($line in $fileLines) {
+    $indent = 0
+    while ($indent -lt $line.Length -and $line[$indent] -eq ' ') { $indent++ }
+    if ($line -match '^\s*-\s*id:\s*llm-') { $inPi = $true; $inProvider = $false; continue }
+    if ($inPi -and $line -match '^\s*-\s*id:' -and $indent -eq 0) { $inPi = $false; continue }
+    if (-not $inPi) { continue }
+    $providerPattern = '^\s*' + [regex]::Escape($ProviderName) + ':\s*$'
+    if ($line -match $providerPattern) { $inProvider = $true; $providerIndent = $indent; $inModels = $false; continue }
+    if ($inProvider -and $line.Trim() -ne '' -and $indent -le $providerIndent) { $inProvider = $false; $inModels = $false; continue }
+    if (-not $inProvider) { continue }
+    if ($line -match '^(\s*)models:\s*$') { $inModels = $true; continue }
+    if ($inModels -and $line -match '^\s*-\s*id:\s*([A-Za-z0-9_.-]+)\s*$') { $found += $Matches[1] }
+  }
+  return $found
+}
+
 function Test-DeclaresProvider {
   param([string]$Path)
   foreach ($name in (Get-DeclaredProviders $Path)) { if ($name -eq $Provider) { return $true } }
@@ -221,6 +245,17 @@ foreach ($cfg in $targets) {
     $lines[$providerIndex] = ($lines[$providerIndex] -replace $providerPattern, ('$1' + $Provider))
     if ($setModel -and $modelIndex -ge 0) {
       $lines[$modelIndex] = ($lines[$modelIndex] -replace $modelPattern, ('$1' + $Model))
+    }
+    elseif (-not $setModel -and $modelIndex -ge 0) {
+      # Keeping a model the target does not declare leaves the app failing with UNKNOWN_MODEL
+      # and making no upstream call — and by then the plugin and this script are gone.
+      $modelToKeep = ($lines[$modelIndex] -replace '^\s*model:\s*', '').Trim()
+      $declaredModels = Get-DeclaredModels -Path $cfg -ProviderName $Provider
+      if ($declaredModels.Count -gt 0 -and -not ($declaredModels -contains $modelToKeep)) {
+        $failed += 1
+        $summary += ('fail  ' + $cfg + ' (keeps model "' + $modelToKeep + '", which ' + $Provider + ' does not declare; pass -Model <id>; it declares: ' + ($declaredModels -join ', ') + ')')
+        continue
+      }
     }
 
     if ($DryRun) {

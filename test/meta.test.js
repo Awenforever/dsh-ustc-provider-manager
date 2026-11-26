@@ -405,3 +405,45 @@ test('a rollback with no declaration anywhere is refused', async () => {
   assert.equal(status, 6, 'nothing declares ghost-provider, so the rollback must fail, got ' + status)
   assert.equal(readFileSync(homePatch, 'utf8'), before, 'the refusal must not change the file')
 })
+
+test('a rollback never keeps a model the target does not declare', async () => {
+  // Switching provider while keeping the old model leaves the app failing with UNKNOWN_MODEL
+  // and making no upstream call; by then the plugin (and this script) is already gone.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'rbmodel-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml')
+  writeFileSync(patch, [
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: ustc-lb',
+    '    model: deepseek-flash',
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      direct-one:',
+    '        apiKeyEnv: USTC_DIRECT_API_KEY',
+    '        models:',
+    '          - id: mock-1',
+  ].join('\n'))
+  const before = readFileSync(patch, 'utf8')
+  let status = 0
+  try {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'direct-one'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  } catch (error) { status = error.status }
+  assert.equal(status, 6, 'keeping an undeclared model must fail, got exit ' + status)
+  assert.equal(readFileSync(patch, 'utf8'), before, 'the refusal must not change the file')
+  // With -Model the same rollback succeeds.
+  let okStatus = 0
+  try {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'direct-one', '-Model', 'mock-1'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  } catch (error) { okStatus = error.status }
+  assert.equal(okStatus, 0, 'passing a declared model must succeed, got exit ' + okStatus)
+  const after = readFileSync(patch, 'utf8')
+  assert.ok(after.includes('provider: direct-one'))
+  assert.ok(after.includes('model: mock-1'))
+})

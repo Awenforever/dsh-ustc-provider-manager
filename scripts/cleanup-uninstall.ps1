@@ -109,7 +109,7 @@ $keysEnd = -1
 $pluginStart = -1
 $pluginIndent = -1
 for ($i = 0; $i -lt $lines.Count; $i++) {
-  if ($lines[$i] -match '^(\s*)-\s*id:\s*dsh-ustc-provider-manager\s*$') { $pluginStart = $i; $pluginIndent = $Matches[1].Length; break }
+  if ($lines[$i] -match '^(\s*)-\s*id:\s*(?:dsh-)?ustc-provider-manager\s*$') { $pluginStart = $i; $pluginIndent = $Matches[1].Length; break }
 }
 if ($pluginStart -ge 0) {
   for ($i = $pluginStart + 1; $i -lt $lines.Count; $i++) {

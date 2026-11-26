@@ -1621,3 +1621,22 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 **复核通过**：更新令牌——无 token 403、有效 token 200 且 `installBundle` 恰 1 次、同 token 重放不重装、+31min 403、evil Origin 403；卡片渲染在空 keys / 部分窗口 / 单 key ok:false / HTTP 500 四种形状下均正常；全量 60/60。
 
 **第三十九轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第四十轮 audit40b-reversible（0 高危本机；1 条件性高危，已修）v0.4.121
+
+**可逆性实测通过**（临时 DSH_HOME + 自建 `dsh web` + mock 上游，复刻真机 5 provider 表）：
+① 直连 `ustc-wjh` → 请求成功；② 装插件切 `ustc-lb` → `/selftest` 200、headless 请求成功；
+③ `rollback -Provider ustc-wjh` + `plugin remove` → 请求成功。5 个直连 provider 行逐行未改、两个凭据均在。
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **回滚保留号池 model 却不校验目标 provider 是否声明它**：最小 profile（直连只声明 `mock-1`）回滚后应用 `UNKNOWN_MODEL` 退出 1 且不发上游请求；此时插件与脚本都已不存在 | **高（条件触发）** | 修 | 新增 `Get-DeclaredModels`：未传 `-Model` 时校验保留的 model 在目标 provider 的 `models:` 中，否则 exit 6 并列出可用 model；传 `-Model` 则写入 |
+| `cleanup-uninstall.ps1` 只认 `- id: dsh-ustc-provider-manager`，真实条目 id 是 `ustc-provider-manager` → key 列表漏删，重装继承旧 key | 中 | 修 | 正则改为 `(?:dsh-)?ustc-provider-manager` |
+| 脚本在卸载后已不存在，而 README 说「先卸载再 cleanup」 | 中 | 待办 | README 需写明先复制脚本 |
+
+修复过程中我两次把 PowerShell 插入写坏（`$` 与引号被吞），最终改为**逐行数组插入 + 每步验解析**；
+还把 `$modelToKeep` 写成了捕获前缀（`model:`）而非 model id，被新夹具当场发现。
+
+号池单测 166 → 166（新增 1 条、修正 1 条夹具）。
+
+**第四十轮判定：0 个高危（本机）-> 连续无高危 1/3**
