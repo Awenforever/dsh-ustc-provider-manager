@@ -1588,3 +1588,21 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 | DELETE key 会 unset 非 `USTC_POOL_*` 的 legacy 凭据 | 关闭 legacy 删除分支：只删本插件创建的 `USTC_POOL_*`，与 README 一致 |
 
 号池单测 164 → **165**。
+
+### 第三十八轮 audit38-verify（0 高危）v0.4.120
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| 同一 key 两次 `/hold`：短 timer 执行时 `heldCounts.delete(key.id)` 抹掉整条记录 → dispose 不释放长 drill 的槽位，key 到进程重启前保持 busy（实测 inflight 5→3→3） | 中低 | 修 | timer 只减自己的 count，减到 0 才 delete |
+| 回滚：`profiles/desktop` 只有 `.keep`、无任何 profile patch 时，`-Provider ghost -DryRun` **exit 0「would change」**（守卫只在 `undeclared.Count>0` 触发） | 中低 | 修 | home 目标下若「home 未声明且没有任何 profile patch」则 exit 6，除非 `-Force`；新增夹具 |
+
+**复核通过（行为实测）**：
+- 排队预算：concurrency=1 双请求真排队 264ms/465ms 均成功、maxInflight=1；`queueTimeoutMs=600` 且槽位持续占满 → **601ms** 失败、`providerRetryAfterMs=600`；排队中 `Date.now` 回拨 600s → 仍 804ms 到期（预算未被拉长）。
+- `readBody`：40KB 分 3 块 835ms 写入成功（未误杀）；只发 10 字节的停滞客户端 → **10050ms** 收到 invalid-body，同一写锁后的 toggle 在 10.05s 获释。
+- `/hold` 单次 dispose：inflight 3 → 0，`hardBlocked=null`。
+- 回滚 home 声明：`-DryRun` exit 0 且输出 inherit；真写后 home + desktop 均为 direct-one，两侧 model 保留。
+- 回滚无人声明（有 patch 时）：exit 6 且文件逐字节不变。
+
+号池单测 165 → **166**。
+
+**第三十八轮判定：0 个高危 -> 连续无高危 1/3**

@@ -2142,7 +2142,9 @@ async function syncProviderRow(action) {
       for (let i = 0; i < count; i += 1) pool.record(key, now)
       const holdTimer = setTimeout(() => {
         holdTimers.delete(holdTimer)
-        heldCounts.delete(key.id)
+        const left = (heldCounts.get(key.id) || 0) - count
+        if (left > 0) heldCounts.set(key.id, left)
+        else heldCounts.delete(key.id)
         for (let i = 0; i < count; i += 1) pool.release(key.id)
       }, ms)
       holdTimers.add(holdTimer)

@@ -190,6 +190,17 @@ foreach ($cfg in $targets) {
           }
         }
         $homeDeclaresTarget = (Test-Path -LiteralPath $homePatch) -and (Test-DeclaresProvider $homePatch)
+        $examined = 0
+        if (Test-Path -LiteralPath $profilesRoot) {
+          foreach ($dir in @(Get-ChildItem -LiteralPath $profilesRoot -Directory)) {
+            if (Test-Path -LiteralPath (Join-Path $dir.FullName 'cordis.patch.yml')) { $examined += 1 }
+          }
+        }
+        if (-not $homeDeclaresTarget -and $examined -eq 0) {
+          $failed += 1
+          $summary += ('fail  ' + $cfg + ' (nothing declares ' + $Provider + ': the home patch and every profile are silent; pass -Force to write it anyway)')
+          continue
+        }
         if ($undeclared.Count -gt 0 -and -not $homeDeclaresTarget) {
           $failed += 1
           $summary += ('fail  ' + $cfg + ' (home layer is not declared by: ' + ($undeclared -join ', ') + '; the home layer applies to every profile)')

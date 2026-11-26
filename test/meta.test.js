@@ -383,3 +383,25 @@ test('a provider declared only in the home layer is accepted', async () => {
   } catch (error) { status = error.status }
   assert.equal(status, 0, 'a provider the home layer declares is inherited by every profile, got exit ' + status)
 })
+
+test('a rollback with no declaration anywhere is refused', async () => {
+  // With no profile patch present the "undeclared" list was empty, so pointing the home
+  // layer at a provider nothing declares passed the guard and reported "would change".
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, mkdirSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'rbnone-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', '.keep'), '')
+  const homePatch = path.join(home, 'cordis.patch.yml')
+  writeFileSync(homePatch, ['- id: agent-default-model', '  config:', '    provider: ustc-lb', ''].join('\n'))
+  const before = readFileSync(homePatch, 'utf8')
+  let status = 0
+  try {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'ghost-provider', '-DryRun'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  } catch (error) { status = error.status }
+  assert.equal(status, 6, 'nothing declares ghost-provider, so the rollback must fail, got ' + status)
+  assert.equal(readFileSync(homePatch, 'utf8'), before, 'the refusal must not change the file')
+})
