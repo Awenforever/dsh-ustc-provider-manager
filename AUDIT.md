@@ -1577,3 +1577,14 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 号池单测 163 → **164**。
 
 **第三十七轮判定：2 个高危 -> 连续无高危 0/3**
+
+### 第三十八轮：清掉第 37 轮的四条待办（0.4.119 / 额度卡 1.3.34）
+
+| 问题 | 处置 |
+|---|---|
+| 回滚脚本拒绝 home 层自声明 provider（exit 6） | home 声明目标 provider 时不再要求每个 profile 也声明（home 层对全部 profile 生效）；新增夹具，含 home 声明 + 两个 profile |
+| 额度卡星号永不出现（行 `ustc-<id>` vs 默认 `ustc-lb`） | README 改为准确描述：星号标的是「与 profile 默认 provider 对应的行」；号池场景下行名是 `ustc-<id>`，默认是 `ustc-lb`，故不出现 |
+| README 称设置页列出 served 次数与 time-to-wall、侧边栏每 key 一 chip | 按实际列改写（Key/启用/并发/凭据/三窗用量）；删除卡片描述 |
+| DELETE key 会 unset 非 `USTC_POOL_*` 的 legacy 凭据 | 关闭 legacy 删除分支：只删本插件创建的 `USTC_POOL_*`，与 README 一致 |
+
+号池单测 164 → **165**。

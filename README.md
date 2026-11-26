@@ -46,8 +46,7 @@ select the pool per conversation.
 
 ## Manage keys
 
-Settings → **USTC 号池** lists every key with its in-flight count, served count, wall
-state and time-to-wall. Add a key by name + secret; the secret is written to the
+Settings → **USTC 号池** lists every key with its enabled state, concurrency, credential ref and the three window ratios (3h/12h/24h). Add a key by name + secret; the secret is written to the
 credential service (`USTC_POOL_<NAME>_API_KEY`) and never displayed again.
 
 Existing installations need no manual key list: on first start the plugin discovers the

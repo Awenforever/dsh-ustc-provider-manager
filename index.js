@@ -2445,10 +2445,9 @@ async function syncProviderRow(action) {
     // Legacy refs predate the USTC_POOL_ namespace and may be declared by a provider in
     // another profile that shares this credential store. Keep them unless nothing
     // declares them anywhere we can see.
-    const legacyDeclaredHere = discoveredRefs.has(ref)
-    const legacyOwned = typeof ref === 'string' && /^USTC_(?!POOL_)[A-Z0-9_]+_API_KEY$/.test(ref)
-      && !legacyDeclaredHere
-      && !declaredProviderRefs(ctx.get('configEditor')).has(ref)
+    // Only refs this plugin created are removed. Deleting a legacy USTC_* ref is outside
+    // what the README promises, and another profile sharing this store may declare it.
+    const legacyOwned = false
     if (typeof ref !== 'string' || (!ref.startsWith(POOL_REF_PREFIX) && !legacyOwned)) return
     const credentials = credentialsApi()
     if (credentials === null) return

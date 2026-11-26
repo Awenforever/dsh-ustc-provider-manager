@@ -189,17 +189,14 @@ foreach ($cfg in $targets) {
             if (-not (Test-DeclaresProvider $patch)) { $undeclared += $dir.Name }
           }
         }
-        if (-not $homeDeclared -and -not (Test-DeclaresProvider $homePatch) -and $undeclared.Count -gt 0) {
-          $declaredForThisTarget = $false
-        }
-        if ($homeDeclared -and $undeclared.Count -gt 0) {
-          # Declared in the home layer itself, so every profile inherits it.
-          $declaredForThisTarget = Test-DeclaresProvider $homePatch
-        }
-        if ($undeclared.Count -gt 0) {
+        $homeDeclaresTarget = (Test-Path -LiteralPath $homePatch) -and (Test-DeclaresProvider $homePatch)
+        if ($undeclared.Count -gt 0 -and -not $homeDeclaresTarget) {
           $failed += 1
           $summary += ('fail  ' + $cfg + ' (home layer is not declared by: ' + ($undeclared -join ', ') + '; the home layer applies to every profile)')
           continue
+        }
+        if ($homeDeclaresTarget -and $undeclared.Count -gt 0) {
+          Write-Host ('note: the home layer declares ' + $Provider + ', so ' + ($undeclared -join ', ') + ' inherit it')
         }
       }
     } else {

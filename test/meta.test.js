@@ -354,3 +354,32 @@ test('the default cleanup leaves the credential store alone', async () => {
   const patch = readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
   assert.ok(patch.includes('keys: []'), 'the key list is still cleaned by default')
 })
+
+test('a provider declared only in the home layer is accepted', async () => {
+  // The home layer applies to every profile; a provider declared there is inherited, so
+  // requiring every profile to declare it as well rejected a perfectly valid rollback.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'rbhome-'))
+  for (const profile of ['desktop', 'web']) mkdirSync(path.join(home, 'profiles', profile), { recursive: true })
+  writeFileSync(path.join(home, 'cordis.patch.yml'), [
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: ustc-lb',
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      direct-one:',
+    '        apiKeyEnv: USTC_DIRECT_API_KEY',
+  ].join('\n'))
+  const patch = path.join(home, 'profiles', 'desktop', 'cordis.patch.yml')
+  writeFileSync(patch, ['- id: agent-default-model', '  config:', '    provider: ustc-lb', ''].join('\n'))
+  let status = 0
+  try {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'direct-one', '-DryRun'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  } catch (error) { status = error.status }
+  assert.equal(status, 0, 'a provider the home layer declares is inherited by every profile, got exit ' + status)
+})
