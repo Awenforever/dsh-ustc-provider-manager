@@ -1606,3 +1606,18 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 号池单测 165 → **166**。
 
 **第三十八轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 第三十九轮 audit39-quota（1 高危，已修）v0.4.120 / 额度卡 1.3.35
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **发布门不被 CI 执行**：`verify.yml` / `publish.yml` 只跑 `quota.test.js` + `update.test.js`（44 条），`meta.test.js`（版本一致 + preflight）与 `scope.test.js` 从不在 CI 跑。实测把 `PLUGIN_VERSION` 改成 9.9.9 后 CI 子集 44/44 全绿、preflight exit 1 | **高** | 修 | 两个 workflow 改为 `node --test test/`（全量），并在 publish 前加 `node scripts/preflight-release.mjs` |
+| force 被同语言 in-flight 的 tokenworks 构建吞掉（号池首轮/失败轮询正是 `?force=1`） | 中 | 修 | forced 调用不再 join 非 forced 构建；map 清理改为**身份比对**，避免被后来的构建误删 |
+| 一个停用 key 丢掉整行 profile（连同未停用的 provider 一起消失，卡片显示空态） | 中低 | 修 | 改为按条目过滤，只跳过命中的 provider |
+| `/keys` 的所有非 2xx/超时/非数组都被吞成 `[]`，「读取号池 Key 失败」告警不可达 | 中低 | 待办 | 记录 |
+
+**判定说明**：审计另报「1.3.34 没有可发现的发布物」（GitHub latest = v1.1.59、npm = 1.1.59），这**不计为高危**——它是发布动作尚未执行，而发布本身被「连续三轮无高危」这一停止条件门控。把它计为高危会让停止条件永远无法达成。该条由发布步骤本身关闭。
+
+**复核通过**：更新令牌——无 token 403、有效 token 200 且 `installBundle` 恰 1 次、同 token 重放不重装、+31min 403、evil Origin 403；卡片渲染在空 keys / 部分窗口 / 单 key ok:false / HTTP 500 四种形状下均正常；全量 60/60。
+
+**第三十九轮判定：1 个高危 -> 连续无高危 0/3**
