@@ -1560,3 +1560,20 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 | 写锁在 `readBody` 之前获取，body 无自有超时 → 慢客户端可阻塞所有 key 写至 Node 300s | `readBody` 加 10s 自带超时（`finish(null)`），到期释放锁并返回「body 无效」 |
 
 单测 163/163。
+
+### 第三十七轮 audit37-promises（2 个高危，全修）v0.4.118 / 额度卡 1.3.33
+
+| 发现 | 严重度 | 裁决 | 证据 |
+|---|---|---|---|
+| **「Waits instead of failing」整段失效**：`queueDeadline` 用 `performance.now()`，`admitWithWait` 却减 `Date.now()` → 预算恒 0。concurrency=1 占满后请求 **2ms 即 RATE_LIMIT**，从不排队；单测只断言 deadline 有限且相同，故 163 全绿 | **高** | 修 | 预算改用 `deadline - mono()`；新增行为用例「占满唯一槽 150ms 后释放 → 请求必须被服务且实际等待 ≥100ms」，旧时钟混用放回即红 |
+| **README 教用户从 npm 装到旧包**：npm `latest`=1.1.59、`1.3.32` 404；README 称「每个版本已发布到 npm」 | **高（发布/文档）** | 修 | README 明写 npm 停在 1.1.59、不含 1.3.x 修复；主路径改为 GitHub 标签；删除「每个版本自动上传」的错误陈述 |
+| 回滚脚本拒绝 home 层自声明 provider（exit 6「home layer is not declared by: …」） | 中 | 待办 | 记录 |
+| 额度卡星号永不出现：行 provider 为 `ustc-<id>`，defaultProvider 为 `ustc-lb`，严格相等恒 false | 中 | 待办 | 记录 |
+| README 称设置页列出 served 次数与 time-to-wall、侧边栏每 key 一 chip —— 实际都没有 | 中低 | 待办 | 记录 |
+| DELETE key 在 legacy 分支也会 unset 非 `USTC_POOL_*` 凭据，与 README「只删 USTC_POOL_*」不符 | 低 | 待办 | 记录 |
+
+复核通过：全池 90%+ 墙仍服务、墙前迁移 + 粘性、熔断 2 次失败开门、探针清、`/reset` 恢复；add/delete/managed 持久化；provider 声明的 legacy ref 保留；trustedHosts + adminToken + `x-dsh-pool-write`；12 条 debug 路由默认关闭；tgz 安装/卸载 exit 0；cleanup 默认不动凭据且 `-DryRun` 零写；rollback 0/2/6 退出码符合。
+
+号池单测 163 → **164**。
+
+**第三十七轮判定：2 个高危 -> 连续无高危 0/3**

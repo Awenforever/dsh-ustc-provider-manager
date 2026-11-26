@@ -551,7 +551,7 @@ export function apply(ctx, config = {}) {
     const started = mono()
     // The request owns one queue budget: a later attempt on another key must spend what is
     // left of it, not start a fresh one (that multiplied the wait by the pool size).
-    const remainingForRequest = deadline === null ? queueTimeoutMs : Math.max(0, deadline - Date.now())
+    const remainingForRequest = deadline === null ? queueTimeoutMs : Math.max(0, deadline - mono())
     const budget = Math.min(queueTimeoutMs, remainingForRequest)
     let waited = 0
     const ticket = ++ticketSeq

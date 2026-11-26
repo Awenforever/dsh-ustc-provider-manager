@@ -2013,3 +2013,39 @@ test('key writes never edit the config concurrently', async (t) => {
   assert.equal(peak, 1, 'two config edits ran at the same time (peak concurrency ' + peak + ')')
 })
 
+
+test('a request waits for a busy key instead of failing', async (t) => {
+  // The queue deadline is a monotonic instant; subtracting a wall clock made it negative,
+  // so every request got a zero budget and answered RATE_LIMIT instead of waiting — the
+  // README promise "waits instead of failing" was entirely broken while tests stayed green.
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-w1': { displayName: 'w1', baseURL: 'https://wait.test/', apiKeyEnv: 'USTC_W1_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_W1_API_KEY', 'sk-w1')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  try {
+    apply(ctx, { keys: [{ id: 'w1', label: 'w1', credential: 'USTC_W1_API_KEY', concurrency: 1 }], managed: true, queueTimeoutMs: 3_000 })
+    const pool = ctx.__poolForTest
+    // Occupy the only slot, then free it while the request is queued.
+    pool.record(pool.keys[0], Date.now())
+    setTimeout(() => pool.release('w1'), 150)
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let text = ''
+    const started = Date.now()
+    for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'wait-1' })) {
+      if (chunk && chunk.type === 'text-delta') text += chunk.text || ''
+    }
+    const elapsed = Date.now() - started
+    assert.equal(text.includes('ok'), true, 'the request must be served after waiting; got ' + JSON.stringify(text) + ' after ' + elapsed + 'ms; admission=' + JSON.stringify(pool.lastAdmission))
+    assert.ok(elapsed >= 100, 'it must actually have waited, elapsed=' + elapsed)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
