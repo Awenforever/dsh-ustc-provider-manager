@@ -168,7 +168,10 @@ powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile 
 powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile desktop
 ```
 
-该脚本会先备份（`.bak-cleanup-<时间戳>`）再删除 `apiKeyEnv: USTC_POOL_*` 的行与同名凭据。
+该脚本默认只删除两样东西：`apiKeyEnv: USTC_POOL_*` 的 provider 行，以及插件自己持久化的 key 列表。
+**凭据默认不动**——凭据库由同一 `DSH_HOME` 下所有 profile 与 home 层共享，误删会让别的 profile 全线失败。
+脚本会列出「已无任何引用」的 `USTC_POOL_*` 凭据；确认后再加 `-DeleteUnusedCredentials` 删除它们。
+写入前一律生成 `.bak-cleanup-<时间戳>` 备份。
 重装插件时，残留的 Key 列表会被继承（包括停用状态），这也是要清理的原因。
 
 ## 已知限制

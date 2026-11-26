@@ -71,7 +71,7 @@ test('the uninstall cleanup never removes a user provider', async () => {
   ].join('\n'))
   let status = 0
   try {
-    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop', '-DeleteUnusedCredentials'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   } catch (error) { status = error.status }
   const after = readFileSync(patch, 'utf8')
   assert.ok(after.includes('ustc-mine:'), 'a comment mentioning a pool ref must not cost the user row')
@@ -96,7 +96,7 @@ test('an emptied credential mapping stays a mapping', async () => {
   writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), '- id: dsh-llm-pi-ai\n  config:\n    providers:\n      ustc-k1:\n        apiKeyEnv: USTC_POOL_K1_API_KEY\n')
   const creds = path.join(home, '.credentials.yaml')
   writeFileSync(creds, 'refs:\n  USTC_POOL_K1_API_KEY: sk-k1\n')
-  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop', '-DeleteUnusedCredentials'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   const after = readFileSync(creds, 'utf8')
   assert.ok(after.includes('refs: {}'), 'an emptied mapping must stay a mapping, got: ' + JSON.stringify(after))
   assert.equal(after.includes('USTC_POOL_K1_API_KEY'), false)
@@ -164,7 +164,7 @@ test('the cleanup keeps a credential another profile still uses', async () => {
   const webBefore = readFileSync(web, 'utf8')
   const creds = path.join(home, '.credentials.yaml')
   writeFileSync(creds, 'refs:\n  USTC_POOL_K1_API_KEY: sk-1\n  USTC_POOL_SHARED_API_KEY: sk-shared\n')
-  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop', '-DeleteUnusedCredentials'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   const rest = readFileSync(creds, 'utf8')
   assert.ok(rest.includes('USTC_POOL_SHARED_API_KEY'), 'a ref another profile uses must survive: ' + rest)
   assert.equal(rest.includes('USTC_POOL_K1_API_KEY'), false, 'the unused pool ref must go')
@@ -260,7 +260,7 @@ test('a flow-style credential map is cleaned as well', async () => {
   ].join('\n'))
   const creds = path.join(home, '.credentials.yaml')
   writeFileSync(creds, 'refs: { USTC_POOL_K1_API_KEY: sk-1, USTC_MINE: sk-mine }\n')
-  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop', '-DeleteUnusedCredentials'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   const after = readFileSync(creds, 'utf8')
   assert.equal(after.includes('USTC_POOL_K1_API_KEY'), false, 'the pool ref must be removed from a flow map: ' + after)
   assert.ok(after.includes('USTC_MINE'), 'a user ref in the same flow map must survive: ' + after)
@@ -281,7 +281,7 @@ test('omitting -Provider is refused instead of defaulting', async () => {
   const before = readFileSync(patch, 'utf8')
   let status = 0
   try {
-    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-DeleteUnusedCredentials'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   } catch (error) { status = error.status }
   assert.equal(status, 2, 'a run without -Provider must refuse, got ' + status)
   assert.equal(readFileSync(patch, 'utf8'), before, 'the refusal must not change the file')
@@ -319,7 +319,7 @@ test('a ref another profile quotes is still a reference', async () => {
   writeFileSync(path.join(home, 'cordis.patch.yml'), ['- id: llm-pi-ai', '  config:', '    providers:', '      ustc-h:', '        apiKeyEnv: USTC_POOL_HOME_API_KEY'].join('\n'))
   const creds = path.join(home, '.credentials.yaml')
   writeFileSync(creds, 'refs:\n  USTC_POOL_K1_API_KEY: sk-1\n  USTC_POOL_QUOTED_API_KEY: sk-q\n  USTC_POOL_HOME_API_KEY: sk-h\n')
-  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop', '-DeleteUnusedCredentials'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   const rest = readFileSync(creds, 'utf8')
   assert.ok(rest.includes('USTC_POOL_QUOTED_API_KEY'), 'a quoted ref elsewhere must survive: ' + rest)
   assert.ok(rest.includes('USTC_POOL_HOME_API_KEY'), 'a home-layer ref must survive: ' + rest)
@@ -327,4 +327,30 @@ test('a ref another profile quotes is still a reference', async () => {
   const patch = readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
   assert.ok(patch.includes('OTHER_API_KEY'), "another plugin's key list must be untouched")
   assert.ok(patch.includes('keys: []'), 'the pool key list must be emptied, not left as null')
+})
+
+test('the default cleanup leaves the credential store alone', async () => {
+  // The store is shared by every profile and by the home layer; a wrong guess breaks a
+  // profile with MISSING_CREDENTIAL. Deleting is therefore opt-in.
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, readFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = path.dirname(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')))
+  const home = mkdtempSync(path.join(tmpdir(), 'cleanup-default-'))
+  mkdirSync(path.join(home, 'profiles', 'desktop'), { recursive: true })
+  writeFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), [
+    '- id: dsh-ustc-provider-manager',
+    '  config:',
+    '    keys:',
+    '      - id: k1',
+    '        credential: USTC_POOL_K1_API_KEY',
+  ].join('\n'))
+  const creds = path.join(home, '.credentials.yaml')
+  const original = 'refs:\n  USTC_POOL_K1_API_KEY: sk-1\n'
+  writeFileSync(creds, original)
+  execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'cleanup-uninstall.ps1'), '-Profile', 'desktop'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+  assert.equal(readFileSync(creds, 'utf8'), original, 'the default run must not touch the credential store')
+  const patch = readFileSync(path.join(home, 'profiles', 'desktop', 'cordis.patch.yml'), 'utf8')
+  assert.ok(patch.includes('keys: []'), 'the key list is still cleaned by default')
 })

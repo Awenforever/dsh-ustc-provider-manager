@@ -1,6 +1,6 @@
 {
   "name": "dsh-ustc-provider-manager",
-  "version": "0.4.114",
+  "version": "0.4.115",
   "private": false,
   "type": "module",
   "description": "USTC key pool: one model provider fronting N API keys with concurrency-aware load balancing.",

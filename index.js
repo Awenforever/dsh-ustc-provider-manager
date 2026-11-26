@@ -97,10 +97,6 @@ function rowConfig(row) {
  */
 const POOL_REF_PREFIX = 'USTC_POOL_'
 
-// A reload disposes then re-applies within milliseconds; an uninstall never re-applies.
-// The timer makes withdrawal wait long enough to tell those apart.
-let pendingWithdrawTimer = null
-
 /** NFC, no control/format characters, bounded: a label is identity, not free text. */
 function normalizeLabel(raw) {
   return String(raw)
@@ -203,9 +199,6 @@ function newFuseState() {
 const sharedPools = new Map() // baseURL -> { pool, fuse }
 
 export function apply(ctx, config = {}) {
-  // Re-applied: a withdrawal queued by the previous instance is no longer wanted. A reload
-  // disposes then re-applies within milliseconds; an uninstall never re-applies.
-  if (pendingWithdrawTimer !== null) { clearTimeout(pendingWithdrawTimer); pendingWithdrawTimer = null }
   const configuredKeys = Array.isArray(config.keys) ? config.keys : []
   const managed = config.managed === true
   // Discovery needs configEditor, which is published after plugin apply on a real cold

@@ -20,7 +20,8 @@
 # Usage:  powershell -File cleanup-uninstall.ps1 -Profile desktop [-DryRun]
 param(
   [string]$Profile = "",
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$DeleteUnusedCredentials
 )
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
@@ -197,10 +198,17 @@ if ($poolRefs.Count -gt 0) {
   }
 }
 
-$dropRefs = @($poolRefs | Where-Object { -not $stillUsed.ContainsKey($_) })
+$unusedRefs = @($poolRefs | Where-Object { -not $stillUsed.ContainsKey($_) })
+# Never delete a credential unless asked: this store is shared by every profile and by the
+# home layer, and a wrong guess breaks a profile with MISSING_CREDENTIAL.
+$dropRefs = @()
+if ($DeleteUnusedCredentials) { $dropRefs = $unusedRefs }
 
 Write-Host ('provider-row / key-list lines to remove: ' + $removed)
-Write-Host ('credential refs to remove: ' + $dropRefs.Count)
+Write-Host ('credential refs with no remaining reference: ' + $unusedRefs.Count)
+if (-not $DeleteUnusedCredentials) {
+  Write-Host 'credentials are NOT touched by default; rerun with -DeleteUnusedCredentials to remove the refs listed above'
+}
 if ($stillUsed.Count -gt 0) { Write-Host ('credential refs kept (used elsewhere): ' + $stillUsed.Count) }
 if ($manual -gt 0) { Write-Host ($manual.ToString() + ' entries need manual cleanup, see above') }
 

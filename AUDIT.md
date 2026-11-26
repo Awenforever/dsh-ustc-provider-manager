@@ -1520,3 +1520,18 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 号池单测 159 → **162**。
 
 **第三十五轮判定：1 个高危 -> 连续无高危 0/3**
+
+### 第三十六轮：把「删凭据」改成显式 opt-in（设计收敛，不是又打补丁）
+
+连续三轮（34/35/35）高危都在 `cleanup-uninstall.ps1` 删除共享凭据的判定上：共享凭据、带引号引用、home 层引用、flow 映射。每次我都"补一种写法"，下一次又漏一种。
+
+根因不是某个正则写错，而是**这个操作本身无法被脚本安全验证**：凭据库由同一 `DSH_HOME` 下所有 profile 与 home 层共享，脚本只能看到磁盘上的文本，看不到运行中的实例与未来的配置。
+
+改成：
+- **默认不碰凭据**，只删 `apiKeyEnv: USTC_POOL_*` 的 provider 行与插件持久化的 key 列表；
+- 默认运行会列出「已无任何引用」的 `USTC_POOL_*` 凭据数量，供人工判断；
+- 只有显式传 `-DeleteUnusedCredentials` 才删，且判定仍是保守的「ref 名出现在任一其它 patch 或 home 层即保留」。
+
+这样把「一次误判 → 某 profile 全线 MISSING_CREDENTIAL」降级为「残留一个已废弃的密钥」。两类代价不对称，默认值应偏向后者。
+
+同时清掉两处死代码：`index.js` 里 `pendingWithdrawTimer` 及其 apply 内取消逻辑（`withdrawPoolRows` 已在第 34 轮删除，这两行会让人误以为卸载会清理 provider 行）。
