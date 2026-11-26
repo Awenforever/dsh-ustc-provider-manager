@@ -400,7 +400,7 @@ test('a rollback with no declaration anywhere is refused', async () => {
   const before = readFileSync(homePatch, 'utf8')
   let status = 0
   try {
-    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-Profile', 'desktop', '-Provider', 'ghost-provider', '-DryRun'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'rollback-default-model.ps1'), '-AllProfiles', '-Provider', 'ghost-provider', '-DryRun'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' })
   } catch (error) { status = error.status }
   assert.equal(status, 6, 'nothing declares ghost-provider, so the rollback must fail, got ' + status)
   assert.equal(readFileSync(homePatch, 'utf8'), before, 'the refusal must not change the file')
