@@ -1,55 +1,44 @@
 # Release checklist
 
-## 自动门（先跑这个）
+Every line must be re-verified, not assumed.
+
+## 0. The gate (run first)
 
 ```
 node scripts/preflight-release.mjs
 ```
 
-它会检查：三处版本号一致、README 不 pin 旧版本、包里含必需文件、包里不含测试。任一不满足即 exit 1。
+It checks: the version agrees in `package.json` / `version.js` / `client.js`; the README pins no
+other release and its "archive contains" sentence matches the real package; every runtime module
+(derived from the import graph) ships; no tests or dev-only files ship. Any failure exits 1.
+The quota plugin runs the same gate before publishing (see its `publish.yml`).
 
-# Release checklist
+## 1. Tests and artifact
 
-Run in this order; every line must be re-verified, not assumed.
+1. `node --test --test-force-exit test/*.test.js` — 0 fail.
+2. `npm pack` — the file count printed by the gate; no `test/`, no `*.tgz`.
+3. Clean tree: `git status --porcelain` empty.
 
-1. `node --test --test-force-exit test/*.test.js` — expect 0 fail (the count is whatever the suite reports today).
-2. `npm pack` — expect 12 files, no `test/`, no `*.tgz`, no scratch files.
-3. Confirm the version agrees in `package.json`, `version.js` and `client.js` (a unit test asserts this).
-4. `git tag v<version>` on a clean tree; confirm `git status --porcelain` is empty.
-5. Push the tag and create the GitHub release with the user-facing notes (changes, compatibility, required actions).
-6. Install the tarball into the test profile and confirm the settings page reports the new version.
-7. Only after the audit gate passes: install on the pilot machine with the default model unchanged.
+## 2. Tag, release, document
 
-Notes
+4. `git tag v<version>`, push the tag, create the GitHub release with user-facing notes
+   (changes, compatibility, what the user must do) — no machine names, no test-profile details.
+5. Confirm the published artifact resolves: the tarball URL and the tag both exist. The README
+   install examples must point at something that actually resolves; npm is stale (1.1.59), so the
+   GitHub tag is the primary instruction for the quota plugin.
 
-- The repository is public; never commit secrets, machine names, or test-profile details.
-- `STATUS.md` and `poolcheck.mjs` are local scratch and are gitignored.
+## 3. Verify on a throwaway profile
 
-## 打包已验证
+6. Install the packaged tarball into a profile created with `--from-default-profile web`; start it;
+   confirm the settings page reports the new version and `/selftest` passes.
+7. Uninstall and confirm the README's uninstall order works (rollback the default model first).
 
-`node scripts/preflight-release.mjs` 是唯一判据：它核对三处版本一致、README 的安装版本与「archive contains」承诺、
-运行时模块闭包（从 import 图派生）、以及真实 `npm pack` 的内容。任一不满足即 exit 1。
-不要把文件数/体积写进文档，`npm pack` 会打印。
+## 4. Pilot (only after the audit gate)
 
-## 发布步骤（门后执行）
+8. Install on the pilot machine with the default model unchanged; drive it by hand; run the fuse
+   and rollback drills; switch the default only after the operator approves.
 
-1. `npm pack`，记录 tgz 名与 sha256。
-2. `git tag v<version>` 并推送。
-3. GitHub release，正文只写：变更、兼容性、用户需要做的动作；不写机器名、profile、部署路径。
-4. 用 tgz 在测试 profile 安装，核对 `client.js` 的 `VERSION` 与 `/state.version`。
-5. 在 VM 上跑 `selftest` 与一次真实工具调用。
+## Notes
 
-## 安装路径验证（2026-11-25 实测）
-
-**干净 profile：已验证可用。** 两个 tarball 用宿主接口安装，版本精确匹配：
-
-```
-dsh plugin --profile <p> add pool-0.4.90.tgz    → dsh-ustc-provider-manager 0.4.90
-dsh plugin --profile <p> add quota-1.3.19.tgz   → dsh-ustc-quota 1.3.19
-```
-
-**覆盖式升级：必须先移除再安装。** 若目标目录已存在（尤其是手工拷贝或 junction 部署留下的），
-`dsh plugin add` 会回 `Already up to date` 而不重建目录，导致 `package.json` 与实际代码版本不一致。
-正确做法：先 `dsh plugin --profile <p> remove <name>`，再 `add <tgz>`。
-
-**不要用「覆盖 node_modules 里的文件」方式升级。** 那样会留下运行代码与包元数据版本不一致的混合状态。
+- The repository is public: no secrets, machine names or test-profile details.
+- `STATUS.md` and `poolcheck.mjs` are local scratch and gitignored.
