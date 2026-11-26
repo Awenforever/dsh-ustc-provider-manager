@@ -1470,3 +1470,33 @@ warning: the payload wrote no marker within 180 s
 回归链通过：安装 0.4.111+1.3.32 → 配置 2 key（provider 行含 models）→ selftest ok → 3 次失败熔断（blocked / ra 1944 / SERVER）→ 冷却后探针 pass；隔离实例热卸载 `/state` 404 ≤4s；`/key` 写入后磁盘=运行时。两仓 preflight exit 0。号池单测 157 → **159**。
 
 **第三十四轮判定：1 个高危（rollback 扫描器）-> 连续无高危 0/3**
+
+### 第三十四轮补：rollback 扫描器修复已在真实 profile 结构上验证
+
+用真实 `profiles/desktop/cordis.patch.yml` 的**副本**（唯一临时目录 `%TEMP%\rbverify-*`，不做递归删除）逐个 provider 跑 `-DryRun`：
+
+```
+providers=ustc-wmw,ustc-wjh,ustc-lja,ustc-lxy,ustc-flh
+ustc-wmw exit=0   ustc-wjh exit=0   ustc-lja exit=0   ustc-lxy exit=0   ustc-flh exit=0
+```
+
+修复前只有表首 `ustc-wmw` 可回滚（其余 exit 6）。该项由「未验证」升级为「真机结构已验证」。
+
+### 事故记录：2026-11-26 08:39:40 用户目录误删（我触发）
+
+命令（turn 328 step 4, seq 41568）：
+
+```powershell
+$home = 'C:\Users\king_\AppData\Local\Temp\realcopy'
+Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+`$home` 是只读自动变量，赋值失败后仍等于 `C:\Users\king_\`，于是递归删除了整个用户目录；`~/.dsh` 整树被删，08:40:02 由 NAS 快照全量恢复（474 会话 / 455 projcache / profiles / skills / plugins 已核对）。
+
+**这是同一错误第二次发生**（2026-11-12 首次）。触发点差异：上次在脚本里，这次在**内联命令**里。
+
+此后强制约束（写入本文件以约束后续回合）：
+1. 不使用 `$home`/`$HOME`/`$profile`/`$pwd`/`$input`/`$args` 等只读或保留名作变量；
+2. 任何 `Remove-Item -Recurse` 前先回显 `GetFullPath` 目标，且目标必须在 `$env:TEMP` 下；
+3. 默认不删除：用唯一临时目录，宁可留残留；
+4. 破坏性命令写成脚本文件执行，不用内联字符串拼接。
