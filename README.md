@@ -163,8 +163,12 @@ dsh plugin --profile desktop remove dsh-ustc-provider-manager
 插件**不会**在卸载时删除 provider 行或凭据（卸载期间宿主拒绝配置写入，实测即使 30 秒后仍被拒）。插件在下次启动时会清掉「不在当前 key 列表里」的残留行；凭据与 key 列表必须显式清理：
 
 ```
-powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile desktop -DryRun
-powershell -ExecutionPolicy Bypass -File scripts/cleanup-uninstall.ps1 -Profile desktop
+# 1) 卸载前先把脚本复制出来（它随包安装，remove 后会一并消失）
+copy node_modules\dsh-ustc-provider-manager\scripts\cleanup-uninstall.ps1 %TEMP%
+
+# 2) 卸载、回滚默认模型之后，再运行它
+powershell -ExecutionPolicy Bypass -File %TEMP%\cleanup-uninstall.ps1 -Profile desktop -DryRun
+powershell -ExecutionPolicy Bypass -File %TEMP%\cleanup-uninstall.ps1 -Profile desktop
 ```
 
 该脚本默认只删除两样东西：`apiKeyEnv: USTC_POOL_*` 的 provider 行，以及插件自己持久化的 key 列表。
