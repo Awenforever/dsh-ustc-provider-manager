@@ -2517,3 +2517,28 @@ test('a restart does not recreate a provider row per key', async (t) => {
   const ids = Object.keys(providers).sort()
   assert.deepEqual(ids, ['ustc-lb'], 'edge mode must expose exactly one provider, got ' + JSON.stringify(ids))
 })
+
+test('a request made during startup waits for the token instead of failing', async (t) => {
+  // Sending a message right after launch used to hit the unsettled window and get a 503.
+  // Failing closed must mean "never accept an unverified token", not "refuse while booting".
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true, edgeMode: true, edgeToken: 'edge-token-0123456789' })
+  // Do not wait for settle: call the edge immediately, the way a fast first message would.
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+  assert.ok(route, 'the edge must be registered at once')
+  let status = 0
+  const payload = JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] })
+  await route.handler(
+    { method: 'POST', url: '/v1/chat/completions',
+      headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer edge-token-0123456789' },
+      socket: { remoteAddress: '127.0.0.1' },
+      on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+    { writeHead(code) { status = code }, write() {}, end() {}, on() {}, removeListener() {} },
+  )
+  assert.equal(status, 200, 'a request during startup must wait for the token, not fail: ' + status)
+})

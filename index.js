@@ -1080,16 +1080,27 @@ export function apply(ctx, config = {}) {
       }
       return 'mismatch'
     }
-    // Not settled in memory: the store may already hold the token from an earlier run.
-    const store = ctx.get('credentials')
-    if (store && typeof store.resolve === 'function') {
-      try {
-        const stored = await store.resolve(EDGE_TOKEN_REF)
-        if (stored && typeof stored.value === 'string' && stored.value !== '' && stored.value === presented) {
-          edgeTokenValue = stored.value
-          return true
-        }
-      } catch { /* fall through to unsettled */ }
+    // Not settled in memory yet. That is a startup race, not a refusal: settle() mints the
+    // token a moment after the services come up, and a message sent right after launch would
+    // otherwise see a spurious 503. Wait for it briefly, then decide. Failing closed means
+    // "never accept an unverified token", not "refuse while the boot finishes".
+    const settleDeadline = Date.now() + 8_000
+    while (Date.now() < settleDeadline) {
+      if (edgeTokenValue !== null) {
+        if (presented === edgeTokenValue) return true
+        return 'mismatch'
+      }
+      const store = ctx.get('credentials')
+      if (store && typeof store.resolve === 'function') {
+        try {
+          const stored = await store.resolve(EDGE_TOKEN_REF)
+          if (stored && typeof stored.value === 'string' && stored.value !== '' && stored.value === presented) {
+            edgeTokenValue = stored.value
+            return true
+          }
+        } catch { /* keep waiting */ }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100))
     }
     return 'unsettled'
   }
