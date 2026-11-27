@@ -200,9 +200,12 @@ function newFuseState() {
 const sharedPools = new Map() // baseURL -> { pool, fuse }
 
 export function apply(ctx, config = {}) {
-  // Edge mode makes `ustc-lb` a normal provider row that pi-ai talks to over OpenAI; the
-  // adapter path stays the default until the settings page can mint the token itself.
-  const edgeMode = config.edgeMode === true
+  // Edge mode makes `ustc-lb` a normal provider row that pi-ai talks to over OpenAI. It is
+  // the default now that the token mints itself; `edgeMode: false` keeps the old adapter
+  // path for one release as an escape hatch.
+  const edgeMode = config.edgeMode !== false
+  // Set by syncEdgeRow once the token is settled; the route compares against this.
+  let edgeTokenValue = null
   const edgeToken = typeof config.edgeToken === 'string' && config.edgeToken.length >= 16
     ? config.edgeToken
     : null
@@ -1472,6 +1475,19 @@ function desiredProviderRow(existing, action) {
 }
 const EDGE_TOKEN_REF = POOL_REF_PREFIX + 'LB_EDGE_TOKEN'
 
+/** A fresh edge token. Long enough that guessing is not a shortcut. */
+function mintEdgeToken() {
+  const bytes = new Uint8Array(24)
+  const source = typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function'
+    ? crypto
+    : null
+  if (source !== null) source.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256)
+  let text = ''
+  for (const byte of bytes) text += byte.toString(16).padStart(2, '0')
+  return 'edge-' + text
+}
+
 /**
  * Remove the per-key provider rows the previous shape wrote.
  *
@@ -1497,8 +1513,18 @@ async function syncEdgeRow({ edgeBaseURL, token }) {
   const editor = ctx.get('configEditor')
   const credentials = ctx.get('credentials')
   if (editor === undefined || credentials === null) return { ok: false, reason: 'no-config-editor' }
+  // Resolve the token: an explicit config wins, then whatever is already stored (so a
+  // restart keeps working), then a fresh random one.
+  let value = typeof token === 'string' && token.length >= 16 ? token : null
+  if (value === null && typeof credentials.resolve === 'function') {
+    try {
+      const stored = await credentials.resolve(EDGE_TOKEN_REF)
+      if (stored && typeof stored.value === 'string' && stored.value.length >= 16) value = stored.value
+    } catch { /* fall through to minting */ }
+  }
+  if (value === null) value = mintEdgeToken()
   if (typeof credentials.set === "function") {
-    try { await credentials.set(EDGE_TOKEN_REF, token) } catch { return { ok: false, reason: "credential-write-failed" } }
+    try { await credentials.set(EDGE_TOKEN_REF, value) } catch { return { ok: false, reason: "credential-write-failed" } }
   }
   const action = {
     id: PROVIDER,
@@ -1506,6 +1532,7 @@ async function syncEdgeRow({ edgeBaseURL, token }) {
     label: PROVIDER_NAME,
     baseURL: edgeBaseURL,
   }
+  edgeTokenValue = value
   return syncProviderRow({
     id: action.id,
     label: action.label,
@@ -2769,10 +2796,13 @@ async function syncProviderRow(action) {
       if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
       const reason = guardRequest(request, { write: false })
       if (reason !== null) { rejectGuard(response, reason); return }
-      if (edgeToken !== null) {
+      // Compare against the value this instance settled on: syncEdgeRow mints one at boot
+      // when the user has not configured any, so a hardcoded config check would reject every
+      // request in the common case.
+      if (edgeTokenValue !== null) {
         const auth = typeof request.headers.authorization === 'string' ? request.headers.authorization : ''
         const presented = auth.startsWith('Bearer ') ? auth.slice(7) : ''
-        if (presented !== edgeToken) { json(response, { error: { message: 'invalid edge token' } }, 401); return }
+        if (presented !== edgeTokenValue) { json(response, { error: { message: 'invalid edge token' } }, 401); return }
       }
       const body = await readBody(request)
       if (body === null) { json(response, { error: { message: 'invalid body' } }, 400); return }

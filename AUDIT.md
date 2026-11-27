@@ -1849,3 +1849,25 @@ dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
 
 现有 174 条用例全部围绕 adapter 路径；一旦默认开启，需要同步改造额度卡（改从 `/keys` 取 key）与设置页（生成令牌、一键导入）。
 在这两件完成前默认开启，会让「装完即可用」这条路径依赖手工配置 `edgeToken`。
+
+### 0.6.0：edge 模式成为默认（令牌自铸）
+
+| 变更 | 内容 |
+|---|---|
+| 令牌自铸 | `config.edgeToken` 未配置且凭据库无值时，`mintEdgeToken()` 生成 `edge-<48 hex>` 并写入 `USTC_POOL_LB_EDGE_TOKEN`；重启复用已存值，不会让 provider 行失效 |
+| 端点校验 | 路由比对**实例实际落定的令牌**（`edgeTokenValue`），而不是只比对静态配置——否则默认路径下每个请求都会被 401 |
+| 默认翻转 | `edgeMode = config.edgeMode !== false`：默认单条 `ustc-lb` 行；`edgeMode: false` 保留旧 adapter 路径作为逃生口 |
+| 测试适配 | `boot` / `contract` 两套用例显式 `edgeMode: false` 以继续覆盖 adapter 契约；新增「edge 模式只写一行」「令牌自铸与复用」两条 |
+
+单测 174 → **175**。
+
+#### 为什么这样改默认值
+
+上一轮我说「令牌要手工配才能默认开」。令牌自铸把这条前提消掉了：安装即可用，不需要用户发明密钥。
+端点仍要求同机来源 + 正确 Bearer，所以默认开启不会把号池变成同机任意进程可用的跳板。
+
+#### 尚未完成
+
+1. 额度卡仍按 per-key provider 行发现 key，edge 模式下会看到 0 条 → 必须改从 `/keys` 读取；
+2. 设置页的「一键导入」与 key 管理页；
+3. 升级迁移后旧的 `ustc-<id>` 行是否被完全撤回（单测覆盖，真机待验）。

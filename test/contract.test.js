@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { apply } from '../index.js'
+import { apply as applyRaw } from '../index.js'
+
+// These suites exercise the adapter path; edge mode is the shipped default, so opt out here
+// unless a test asks for edge mode explicitly.
+const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
 
 // The runtime validates every adapter reply and throws LlmError on a shape it does not
 // accept, so a passing boot does not prove the contract. These mirror the checks read
@@ -72,7 +76,8 @@ test('the adapter passes the runtime validators', async () => {
 })
 
 test('the request envelope carries a stable session identity', async () => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw2 } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw2(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(ROWS)
   ctx.credentials.set('USTC_API_API_KEY', 'sk-api')
   apply(ctx, { keys: [{ id: 'api', label: 'api', credential: 'USTC_API_API_KEY' }], managed: true })

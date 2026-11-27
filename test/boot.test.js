@@ -84,7 +84,8 @@ const PI_AI_ROWS = [{
 }]
 
 test('a zero-config start discovers the profile providers without throwing', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   assert.doesNotThrow(() => apply(ctx, {}))
@@ -102,7 +103,8 @@ test('a zero-config start discovers the profile providers without throwing', asy
 })
 
 test('a write rejected with 200 + ok:false must not look successful', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   apply(ctx, { keys: [{ id: 'alice', label: 'alice', credential: 'USTC_ALICE_API_KEY' }], managed: true })
@@ -124,7 +126,8 @@ test('a write rejected with 200 + ok:false must not look successful', async (t) 
 })
 
 test('an unknown model id resolves instead of being rejected', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   apply(ctx, { keys: [{ id: 'alice', label: 'alice', credential: 'USTC_ALICE_API_KEY' }], managed: true })
@@ -137,7 +140,8 @@ test('an unknown model id resolves instead of being rejected', async (t) => {
 })
 
 test('a config write must not reset cooldowns, walls or sticky bindings', async () => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-zed': { displayName: 'zed', baseURL: 'https://restart.test/', apiKeyEnv: 'USTC_ZED_API_KEY' },
@@ -164,7 +168,8 @@ test('a config write must not reset cooldowns, walls or sticky bindings', async 
 })
 
 test('an interrupted add leaves a visible orphan that can be reused', async () => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-orph': { displayName: 'orph', baseURL: 'https://orphan.test/', apiKeyEnv: 'USTC_ORPH_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -195,7 +200,8 @@ test('an interrupted add leaves a visible orphan that can be reused', async () =
 })
 
 test('a remote peer cannot borrow the loopback Host to reach the admin API', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   apply(ctx, { keys: [{ id: 'alice', label: 'alice', credential: 'USTC_ALICE_API_KEY' }], managed: true })
@@ -218,7 +224,8 @@ test('a remote peer cannot borrow the loopback Host to reach the admin API', asy
 })
 
 test('a key that always fails is rested even though its credential resolves', async () => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-bad': { displayName: 'bad', baseURL: 'https://strike.test/', apiKeyEnv: 'USTC_BAD_API_KEY' },
@@ -263,7 +270,8 @@ test('a key that always fails is rested even though its credential resolves', as
 })
 
 test('two concurrent adds of the same label cannot both land', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   // The plugin persists through its own config row.
@@ -290,7 +298,8 @@ test('two concurrent adds of the same label cannot both land', async (t) => {
 })
 
 test('the queue budget is per request, not per attempt', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-q1': { displayName: 'q1', baseURL: 'https://queue.test/', apiKeyEnv: 'USTC_Q1_API_KEY' },
@@ -334,7 +343,8 @@ test('the queue budget is per request, not per attempt', async (t) => {
   }
 })
 test('the adapter provides the methods the host calls without guards', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   apply(ctx, { keys: [{ id: 'alice', label: 'alice', credential: 'USTC_ALICE_API_KEY' }], managed: true })
@@ -356,7 +366,8 @@ test('the adapter provides the methods the host calls without guards', async (t)
 })
 
 test('an occupied credential is never overwritten unless this process stranded it', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   // Another profile already stored a secret under this ref.
@@ -378,7 +389,8 @@ test('an occupied credential is never overwritten unless this process stranded i
 })
 
 test('a complete tool-call turn is not treated as truncated', async () => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-tool': { displayName: 'tool', baseURL: 'https://tool.test/', apiKeyEnv: 'USTC_TOOL_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -407,7 +419,8 @@ test('a complete tool-call turn is not treated as truncated', async () => {
 })
 
 test('a slow config commit does not let the loser delete the winner', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
@@ -432,7 +445,8 @@ test('a slow config commit does not let the loser delete the winner', async (t) 
 })
 
 test('an error after bytes are sent keeps the text and finishes as an error', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-mid': { displayName: 'mid', baseURL: 'https://mid.test/', apiKeyEnv: 'USTC_MID_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -470,7 +484,8 @@ function pool_inflight(ctx) {
 }
 
 test('a new conversation adopts the key that actually served it', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-s1': { displayName: 's1', baseURL: 'https://sticky.test/', apiKeyEnv: 'USTC_S1_API_KEY' },
@@ -514,7 +529,8 @@ test('a new conversation adopts the key that actually served it', async (t) => {
 })
 
 test('a wall reported by the quota feed sends the next request elsewhere', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-w1': { displayName: 'w1', baseURL: 'https://wall.test/', apiKeyEnv: 'USTC_W1_API_KEY' },
@@ -568,7 +584,8 @@ test('a wall reported by the quota feed sends the next request elsewhere', async
 })
 
 test('a wall migration moves the next request to another key', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-m1': { displayName: 'm1', baseURL: 'https://migrate.test/', apiKeyEnv: 'USTC_M1_API_KEY' },
@@ -617,7 +634,8 @@ test('a wall migration moves the next request to another key', async (t) => {
 })
 
 test('the breaker trips, refuses, and a real probe clears it', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-cb': { displayName: 'cb', baseURL: 'https://cb.test/', apiKeyEnv: 'USTC_CB_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -666,7 +684,8 @@ test('the breaker trips, refuses, and a real probe clears it', async (t) => {
 })
 
 test('adding then disabling a key changes the next request', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-k1': { displayName: 'k1', baseURL: 'https://keys.test/', apiKeyEnv: 'USTC_K1_API_KEY' },
@@ -712,7 +731,8 @@ test('adding then disabling a key changes the next request', async (t) => {
 })
 
 test('a replay-only quota feed does not look healthy', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-rp': { displayName: 'rp', baseURL: 'https://replay.test/', apiKeyEnv: 'USTC_RP_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -745,7 +765,8 @@ test('a replay-only quota feed does not look healthy', async (t) => {
 })
 
 test('concurrent adds with different secrets keep the winning secret', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
@@ -770,7 +791,8 @@ test('concurrent adds with different secrets keep the winning secret', async (t)
 })
 
 test('adding a key also advertises a provider row so quota can see it', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // A fresh install: the profile declares the model provider but no ustc-* key yet.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
   const ctx = stubContext([piAi])
@@ -806,7 +828,8 @@ test('adding a key also advertises a provider row so quota can see it', async (t
 })
 
 test('a hand-written provider row is never taken over by the pool', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // The user configured ustc-mine themselves; the pool must leave it alone.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-mine': { displayName: 'mine', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'MY_OWN_ENV' } } } }
@@ -829,7 +852,8 @@ test('a hand-written provider row is never taken over by the pool', async (t) =>
 })
 
 test('deleting a discovered key leaves the profile provider alone', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // A profile that already declares ustc-alice: the pool discovers it at start-up.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
@@ -857,7 +881,8 @@ test('deleting a discovered key leaves the profile provider alone', async (t) =>
 })
 
 test('an existing pool key gets its provider row on restart', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // A key added before the pool advertised itself: config has it, providers do not.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
   const ctx = stubContext([piAi])
@@ -876,7 +901,8 @@ test('an existing pool key gets its provider row on restart', async (t) => {
 })
 
 test('the persisted-config check recognises the real loader row name', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   // The host names the row 'dsh-ustc-provider-manager', not the bare id.
@@ -901,7 +927,8 @@ test('the persisted-config check recognises the real loader row name', async (t)
 })
 
 test('the advertised provider row lists models, so the host accepts it', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
   const ctx = stubContext([piAi])
   t.after(() => ctx.disposeAll())
@@ -926,7 +953,8 @@ test('the advertised provider row lists models, so the host accepts it', async (
 })
 
 test('a 429 without Retry-After rests until the window resets', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-rst': { displayName: 'rst', baseURL: 'https://rest.test/', apiKeyEnv: 'USTC_RST_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -960,7 +988,8 @@ test('a 429 without Retry-After rests until the window resets', async (t) => {
 })
 
 test('deleting a key the pool did not create leaves the provider table untouched', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-legacy': { displayName: 'legacy', baseURL: 'https://api.llm.ustc.edu.cn/', apiKeyEnv: 'LEGACY_ENV' } } } }
   const ctx = stubContext([piAi])
@@ -978,7 +1007,8 @@ test('deleting a key the pool did not create leaves the provider table untouched
 })
 
 test('adding a key reports success once the provider row is written', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
   const ctx = stubContext([piAi])
   t.after(() => ctx.disposeAll())
@@ -998,7 +1028,8 @@ test('adding a key reports success once the provider row is written', async (t) 
 })
 
 test('a key-level quota failure is not reported as fresh', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-fq': { displayName: 'fq', baseURL: 'https://fq.test/', apiKeyEnv: 'USTC_FQ_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1047,7 +1078,8 @@ test('a key-level quota failure is not reported as fresh', async (t) => {
 })
 
 test('a ref left mid-add by a crashed process is visible after restart', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1070,7 +1102,8 @@ test('a ref left mid-add by a crashed process is visible after restart', async (
 })
 
 test('a shared gateway failure does not cool every key', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-g1': { displayName: 'g1', baseURL: 'https://gw.test/', apiKeyEnv: 'USTC_G1_API_KEY' },
@@ -1106,7 +1139,8 @@ test('a shared gateway failure does not cool every key', async (t) => {
 })
 
 test('a single-key pool still rests a key that keeps failing', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-one': { displayName: 'one', baseURL: 'https://one.test/', apiKeyEnv: 'USTC_ONE_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1137,7 +1171,8 @@ test('a single-key pool still rests a key that keeps failing', async (t) => {
 })
 
 test('an ok:false snapshot without stale is still not fresh', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-ns': { displayName: 'ns', baseURL: 'https://ns.test/', apiKeyEnv: 'USTC_NS_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1176,7 +1211,8 @@ test('an ok:false snapshot without stale is still not fresh', async (t) => {
 })
 
 test('a second apply does not rewrite the provider row', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }
   const ctx = stubContext([piAi])
   t.after(() => ctx.disposeAll())
@@ -1205,7 +1241,8 @@ test('a second apply does not rewrite the provider row', async (t) => {
 })
 
 test('a clock rollback does not fake a rate limit', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-clk': { displayName: 'clk', baseURL: 'https://clk.test/', apiKeyEnv: 'USTC_CLK_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1240,7 +1277,8 @@ test('a clock rollback does not fake a rate limit', async (t) => {
 })
 
 test('a pending ref with no credential is cleared, not reported', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1256,7 +1294,8 @@ test('a pending ref with no credential is cleared, not reported', async (t) => {
 })
 
 test('a blocked key keeps its block when its own row fails', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-ban': { displayName: 'ban', baseURL: 'https://ban.test/', apiKeyEnv: 'USTC_BAN_API_KEY' },
@@ -1309,7 +1348,8 @@ test('a blocked key keeps its block when its own row fails', async (t) => {
 })
 
 test('a reloaded plugin still serialises adds', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1356,7 +1396,8 @@ test('a reloaded plugin still serialises adds', async (t) => {
 })
 
 test('a key cannot take a reserved id', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1381,7 +1422,8 @@ test('a key cannot take a reserved id', async (t) => {
 })
 
 test('a stale reserved provider row is withdrawn before registration', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // An older version wrote this row for a key called 'lb'. The host rejects a duplicate
   // provider id for the whole group, so apply() must clear it before registering or the
   // plugin comes up dead and stays dead until the next restart.
@@ -1404,7 +1446,8 @@ test('a stale reserved provider row is withdrawn before registration', async (t)
 })
 
 test('the budget poll keeps working after the first success', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-keep': { displayName: 'keep', baseURL: 'https://k.test/', apiKeyEnv: 'USTC_KEEP_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1444,7 +1487,8 @@ test('the budget poll keeps working after the first success', async (t) => {
 })
 
 test('a sibling on this machine may call over the bind address', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const os = await import('node:os')
   const ctx = stubContext([{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }])
   t.after(() => ctx.disposeAll())
@@ -1469,7 +1513,8 @@ test('a sibling on this machine may call over the bind address', async (t) => {
 })
 
 test('a late configEditor still gets its stale rows withdrawn before register', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // A real cold start publishes configEditor about 60ms after plugin apply. A synchronous
   // ctx.get() then returns undefined, which used to skip withdrawal, adopt and backfill.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
@@ -1494,7 +1539,8 @@ test('a late configEditor still gets its stale rows withdrawn before register', 
 })
 
 test('a withdrawal failure does not leave us registered', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // A read-only profile means the stale row cannot be removed. Registering anyway would
   // make one of the two adapter groups fail wholesale, so we must stay out.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
@@ -1516,7 +1562,8 @@ test('a withdrawal failure does not leave us registered', async (t) => {
 })
 
 test('the budget poll falls through to the next origin', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-ff': { displayName: 'ff', baseURL: 'https://ff.test/', apiKeyEnv: 'USTC_FF_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1559,7 +1606,8 @@ test('the budget poll falls through to the next origin', async (t) => {
 })
 
 test('adoption is skipped while the credential store is still coming up', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1593,7 +1641,8 @@ test('adoption is skipped while the credential store is still coming up', async 
 })
 
 test('a dispose during the withdrawal window cancels the registration', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // A config edit disposes the old instance. If the pending registration still lands,
   // the next apply() hits DUPLICATE_ADAPTER and the plugin is dead until a restart.
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
@@ -1615,7 +1664,8 @@ test('a dispose during the withdrawal window cancels the registration', async (t
 })
 
 test('quota numbers for another credential are not applied to this key', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-dup': { displayName: 'dup', baseURL: 'https://dup.test/', apiKeyEnv: 'USTC_DUP_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1662,7 +1712,8 @@ test('quota numbers for another credential are not applied to this key', async (
 })
 
 test('a credential that cannot be described stays tagged', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1688,7 +1739,8 @@ test('a credential that cannot be described stays tagged', async (t) => {
 })
 
 test('a late editor still discovers a zero-config pool', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   // The stock upgrade path: no managed keys, every key lives in a pi-ai provider row.
   // On a cold start the editor appears after apply(); if the pool is configured empty it
   // stays empty and every request fails with NO_KEY, which the host does not retry.
@@ -1715,7 +1767,8 @@ test('a late editor still discovers a zero-config pool', async (t) => {
 })
 
 test('a request during the credential store start-up does not cool the key', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-nr': { displayName: 'nr', baseURL: 'https://nr.test/', apiKeyEnv: 'USTC_NR_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1747,7 +1800,8 @@ test('a request during the credential store start-up does not cool the key', asy
 })
 
 test('the slow path adopts stranded refs too', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1772,7 +1826,8 @@ test('the slow path adopts stranded refs too', async (t) => {
 })
 
 test('a snapshot without keyRef sets no wall', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-nr': { displayName: 'nr', baseURL: 'https://nr.test/', apiKeyEnv: 'USTC_NR_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1805,7 +1860,8 @@ test('a snapshot without keyRef sets no wall', async (t) => {
 })
 
 test('store-not-ready failures do not trip the breaker', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const ctx = stubContext(PI_AI_ROWS)
   t.after(() => ctx.disposeAll())
   ctx.credentials.set('USTC_API_API_KEY', 'sk-api')
@@ -1833,7 +1889,8 @@ test('store-not-ready failures do not trip the breaker', async (t) => {
 })
 
 test('a backwards clock does not extend the breaker', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-fz': { displayName: 'fz', baseURL: 'https://fz.test/', apiKeyEnv: 'USTC_FZ_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1875,7 +1932,8 @@ test('a backwards clock does not extend the breaker', async (t) => {
 
 
 test('a rolled-back clock does not block admission on a resting key', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: { 'ustc-rest': { displayName: 'rest', baseURL: 'https://rest2.test/', apiKeyEnv: 'USTC_REST_API_KEY' } } } }]
   const ctx = stubContext(rows)
@@ -1912,7 +1970,8 @@ test('a rolled-back clock does not block admission on a resting key', async (t) 
 test('the published /keys shape is what the quota plugin reads', async (t) => {
   // dsh-ustc-quota fetches this endpoint and reads id/credential/enabled/label.
   // The two plugins ship independently, so the shape is pinned here.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1944,7 +2003,8 @@ test('the published /state carries what the panel and quota card read', async (t
   // Two consumers read this endpoint: the settings panel and dsh-ustc-quota (which
   // colours key names by window). Nothing pinned the shape, so a rename would only show
   // up as a blank or colourless card.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -1976,7 +2036,8 @@ test('key writes never edit the config concurrently', async (t) => {
   // /key POST used to run outside the write lock, so two toggles could interleave their
   // config edits and the later apply could carry the earlier snapshot. The observable
   // invariant is simpler than a race window: edits must never overlap.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
@@ -2018,7 +2079,8 @@ test('a request waits for a busy key instead of failing', async (t) => {
   // The queue deadline is a monotonic instant; subtracting a wall clock made it negative,
   // so every request got a zero budget and answered RATE_LIMIT instead of waiting — the
   // README promise "waits instead of failing" was entirely broken while tests stayed green.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-w1': { displayName: 'w1', baseURL: 'https://wait.test/', apiKeyEnv: 'USTC_W1_API_KEY' },
@@ -2058,7 +2120,8 @@ test('a request waits for a busy key instead of failing', async (t) => {
 test('requests still succeed when the quota plugin is missing', async (t) => {
   // The pool's promise is "never refuses while a key is usable". If a missing or broken
   // quota plugin could refuse traffic, the promise would fail exactly when it matters most.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-d1': { displayName: 'd1', baseURL: 'https://degrade.test/', apiKeyEnv: 'USTC_D1_API_KEY' },
@@ -2098,7 +2161,8 @@ test('requests still succeed when the quota plugin is missing', async (t) => {
 test('the edge serves an OpenAI stream through the pool', async (t) => {
   // This is the shape the product needs: one provider (ustc-lb) that pi-ai talks to like any
   // other, with the pool choosing the key behind it.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-e1': { displayName: 'e1', baseURL: 'https://edge.test/', apiKeyEnv: 'USTC_E1_API_KEY' },
@@ -2140,11 +2204,14 @@ test('the edge serves an OpenAI stream through the pool', async (t) => {
 })
 
 test('the edge rejects a wrong token', async (t) => {
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
   const ctx = stubContext(rows)
   t.after(() => ctx.disposeAll())
-  apply(ctx, { keys: [], managed: true, edgeToken: 'edge-token-1234567890' })
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true, edgeMode: true, edgeToken: 'edge-token-1234567890' })
+  await new Promise((resolve) => setTimeout(resolve, 200))
   const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
   let status = 0
   route.handler(
@@ -2159,7 +2226,8 @@ test('the edge rejects a wrong token', async (t) => {
 test('edge mode writes exactly one provider row and withdraws the per-key rows', async (t) => {
   // The product shape: one provider named ustc-lb in Settings - Models, with the keys
   // managed on their own page. The old per-key rows must disappear on migration.
-  const { apply } = await import('../index.js')
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
   const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
     override: { providers: {
       'ustc-k1': { displayName: 'k1', baseURL: 'https://edge.test/', apiKeyEnv: 'USTC_POOL_K1_API_KEY' },
@@ -2190,4 +2258,32 @@ test('edge mode writes exactly one provider row and withdraws the per-key rows',
   assert.equal(ctx.adapters.has('ustc-lb'), false, 'edge mode must not register an adapter for the same route')
   const token = await ctx.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
   assert.equal(token && token.value, 'edge-token-0123456789', 'the edge token must be stored for pi-ai to send')
+})
+
+test('edge mode mints a token when none is configured', async (t) => {
+  // Install-then-use must not require the user to invent a secret: the plugin mints one and
+  // stores it, and a later boot reuses it instead of invalidating the row.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  const first = await ctx.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
+  assert.ok(first && typeof first.value === 'string' && first.value.length >= 20, 'a token must be minted: ' + JSON.stringify(first))
+  assert.ok(first.value.startsWith('edge-'), 'the minted token should be recognisable: ' + first.value.slice(0, 8))
+  const row = (rows[0].entry.options.config && rows[0].entry.options.config.providers) || {}
+  assert.equal(row['ustc-lb'].apiKeyEnv, 'USTC_POOL_LB_EDGE_TOKEN', 'the row must name the minted ref')
+  // A second instance must reuse the stored token rather than mint a new one.
+  ctx.disposeAll()
+  const ctx2 = stubContext(rows)
+  t.after(() => ctx2.disposeAll())
+  ctx2.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx2.credentials.set('USTC_POOL_LB_EDGE_TOKEN', first.value)
+  apply(ctx2, { keys: [], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  const second = await ctx2.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
+  assert.equal(second.value, first.value, 'a stored token must be reused')
 })
