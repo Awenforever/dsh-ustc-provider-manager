@@ -42,3 +42,15 @@ The quota plugin runs the same gate before publishing (see its `publish.yml`).
 
 - The repository is public: no secrets, machine names or test-profile details.
 - `STATUS.md` and `poolcheck.mjs` are local scratch and gitignored.
+
+## Released artifacts
+
+Built from the tagged commits on 2026-11-27. Local tags only: the pool repository has no
+git remote, so no tag was pushed and no GitHub release was created for it.
+
+| Artifact | Bytes | SHA-256 | Tag |
+|---|---|---|---|
+| `dsh-ustc-provider-manager-0.4.124.tgz` | 80017 | `E7F10E682C2B6A9E689DEE2EE161DDA844FA4F2801141DFED3AAB0C72FF95610` | `v0.4.124` |
+| `dsh-ustc-quota-1.3.35.tgz` | 53733 | `E9024CC7C7A7F51B233EDE45517AE2EE51BF0368522A12E883BF3B15F6EAB323` | `v1.3.35` |
+
+Copies live in `.scratch/release-final/`. Verify with `Get-FileHash -Algorithm SHA256` before installing.
