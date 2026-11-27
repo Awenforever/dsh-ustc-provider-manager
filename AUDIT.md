@@ -2264,3 +2264,24 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 安全性质不变：等待期间只接受与落定值**逐字相同**的令牌，其余一律 mismatch。
 
 新增用例：**不等 settle** 直接调端点（模拟首条消息），断言得到 200 而非 503。号池单测 187 → **188**。
+
+### 第四十九轮 audit49-bootorder（0 高危）—— 18 次真机启动
+
+每个场景独立 `DSH_HOME=%TEMP%\ua49`、真 `dsh web --profile web`、真 HTTP 打端点、真 mock 上游、`--dump-config` 取 composed providers。
+
+| 场景 | /state | providers | 真实请求 |
+|---|---|---|---|
+| 1 冷启（无凭据无配置） | keys=[]，令牌 108ms 后落盘 | `[ustc-lb]` | 200 + NO_KEY 中文提示（非 5xx） |
+| 2 二启 | `reserved-row-removed:ustc-lb→edge-mode`，**无假 lb** | `[ustc-lb]` | 200 NO_KEY |
+| 3 三启（key 列表+行+令牌） | keys=k1,k2；slow path **未重建 per-key 行** | `[ustc-lb]` | 2×200 pong，上游命中 2 次 |
+| 4 端口开放后 2ms 即请求 | 请求后 keys=k1,k2 | `[ustc-lb]` | **200 pong，耗时 1.03s（等 settle），无 401/503** |
+| 5 崩溃重启 ×4（1.5/4.5/5.8s 及 listen+250ms 杀） | keys=[] | `[ustc-lb]` | 200 NO_KEY；除 pnpm-lock 无锁残留、无半行 |
+| 6 令牌被手工删掉后再启 | keys=k1,k2 | `[ustc-lb]` | 重铸新令牌：新令牌 200 pong，**旧令牌 401** |
+
+汇总：18 次启动中 14 次完成 dump-config，composed providers **恒为 `["ustc-lb"]`**；
+keys 从未出现 `lb` 或任何合成 key；**全程 0 次 503**；401 仅出现在旧令牌/空 Bearer 上（按设计），重试或重铸后即恢复。
+
+唯一注记（低）：settle 的 `edge-mode` 日志早于令牌落盘约 0.1s，该窗口用空 Bearer 探测会 401；
+真实客户端此时尚无 provider 行可路由，带令牌「启动即发」实测 200（第 4 行）。
+
+**第四十九轮判定：0 个高危 -> 连续无高危 1/3**
