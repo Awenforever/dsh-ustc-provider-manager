@@ -7,7 +7,7 @@
  * Keys never leave this process: the client half only sees pool state.
  */
 
-import { KeyPool, eligibility as poolEligibility, recentHits, cooldownRemaining } from './pool.js'
+import { KeyPool, eligibility as poolEligibility, recentHits, cooldownRemaining, wallSeverity } from './pool.js'
 import { buildBody, postStream, translateChunk, UpstreamError } from './upstream.js'
 import { requestFromBody, chunksFromInternal, finalChunk, sseFrame, SSE_DONE } from './endpoint.js'
 import { VERSION } from './version.js'
@@ -19,6 +19,30 @@ function ownedNetworkInterfaces() {
 
 const ROUTE = '/plugins/dsh-ustc-provider-manager'
 const PROVIDER = 'ustc-lb'
+
+/**
+ * What a caller should be told when the pool cannot serve right now.
+ *
+ * A wall is not a rate limit: it clears when a quota window resets, so the wait is minutes
+ * to hours and the honest answer is "quota exhausted, about N minutes". Anything shorter
+ * is a burst or a fault and stays a plain rate limit. Returns null when the generic
+ * failure is the right answer.
+ */
+export function exhaustionError(lastError, rawSoonestMs) {
+  if (lastError === null) return null
+  if (lastError.code !== 'QUOTA' && lastError.code !== 'RATE_LIMIT') return null
+  if (!(rawSoonestMs >= 5 * 60_000)) return null
+  const minutes = Math.max(1, Math.round(rawSoonestMs / 60_000))
+  return {
+    message: '额度已用尽，约 ' + minutes + ' 分钟后恢复',
+    code: 'QUOTA',
+    status: lastError.status,
+    failure: { message: 'quota exhausted', code: 'QUOTA' },
+    minutes,
+  }
+}
+
+
 const PROVIDER_NAME = 'USTC 号池'
 const DEFAULT_BASE_URL = 'https://api.llm.ustc.edu.cn'
 
@@ -658,6 +682,19 @@ export function apply(ctx, config = {}) {
       }
       const key = await admitWithWait(scope, signal, tried, queueDeadline)
       if (key === null) {
+        const rawSoonest = Math.max(soonestRecoveryMs(Date.now()) || 0, soonestWallResetMs(Date.now())) || queueTimeoutMs
+        const soonest = Math.max(1, Math.min(rawSoonest, retryReportCapMs()))
+        // Only a quota wall (or a rate limit that lasts until a window resets) is worth
+        // reporting as exhausted. A 500, an auth failure or a strike cooldown are key or
+        // provider faults: telling the user "quota exhausted" would be a lie.
+        // This check used to live inside `lastError === null`, where it could never be
+        // true: a wall leaves lastError set, so the wall was reported as a plain rate
+        // limit and the retry policy never saw QUOTA.
+        const exhausted = exhaustionError(lastError, rawSoonest)
+        if (exhausted !== null) {
+          note({ kind: 'exhausted', scope, message: 'quota exhausted for ' + exhausted.minutes + 'min' })
+          throw new UpstreamError(exhausted.message, { code: exhausted.code, failure: exhausted.failure })
+        }
         if (lastError === null) {
           const enabled = pool.keys.filter((key) => key.enabled)
           if (enabled.length === 0) {
@@ -667,24 +704,7 @@ export function apply(ctx, config = {}) {
           // Every key is momentarily busy, cooling or rate-limited: tell the runtime to
           // wait rather than presenting this as a permanent failure.
           // Report a delay the host's retry policy can actually honour; a value above its
-        // maxDelayMs makes it drop the retry instead of waiting.
-        // The policy cap is what the host can honour; the REAL wait is what the user needs
-        // to hear, so keep both: clamped for providerRetryAfterMs, raw for the decision and
-        // the message.
-        const rawSoonest = soonestRecoveryMs(Date.now()) || queueTimeoutMs
-        const soonest = Math.max(1, Math.min(rawSoonest, retryReportCapMs()))
-        // Only a quota wall (or a rate limit that lasts until a window resets) is worth
-        // reporting as exhausted. A 500, an auth failure or a strike cooldown are key or
-        // provider faults: telling the user "quota exhausted" would be a lie.
-        const quotaBound = lastError !== null && (lastError.code === 'QUOTA' || lastError.code === 'RATE_LIMIT')
-        if (quotaBound && rawSoonest >= 5 * 60_000) {
-          const minutes = Math.max(1, Math.round(rawSoonest / 60_000))
-          note({ kind: 'exhausted', scope, message: 'quota exhausted for ' + minutes + 'min' })
-          throw new UpstreamError('额度已用尽，约 ' + minutes + ' 分钟后恢复', {
-            code: 'QUOTA',
-            failure: { message: 'quota exhausted', code: 'QUOTA' },
-          })
-        }
+          // maxDelayMs makes it drop the retry instead of waiting.
           note({ kind: 'exhausted', scope, message: 'all keys busy for ' + soonest + 'ms' })
           throw new UpstreamError('all keys are busy or cooling down', {
             code: 'RATE_LIMIT',
@@ -915,6 +935,17 @@ export function apply(ctx, config = {}) {
     if (globalFault) recordFailure(lastError.code)
     else if (lastError === null) recordFailure(null)
     const failure = lastError && lastError.failure ? lastError.failure : null
+    // Every key was tried and each one came back rate-limited or walled. When the wait is
+    // long enough to be a window reset rather than a momentary burst, say so: "rate limited"
+    // sends the user looking for a burst, "quota exhausted, about N minutes" tells the truth.
+    {
+      const rawSoonest = Math.max(soonestRecoveryMs(Date.now()) || 0, soonestWallResetMs(Date.now()))
+      const exhausted = exhaustionError(lastError, rawSoonest)
+      if (exhausted !== null) {
+        note({ kind: 'exhausted', scope, message: 'quota exhausted for ' + exhausted.minutes + 'min' })
+        throw new UpstreamError(exhausted.message, { code: exhausted.code, status: exhausted.status, failure: exhausted.failure })
+      }
+    }
     const safeMessage = scrub(String(lastError && lastError.message || 'all attempts failed'))
     throw new UpstreamError('all attempts failed: ' + safeMessage, {
       code: lastError && lastError.code ? lastError.code : 'TRANSPORT',
@@ -959,7 +990,28 @@ export function apply(ctx, config = {}) {
 
   let quotaOriginOk = null
 
-  /** Loopback candidates first, then whatever the host says it is bound to. */
+  /**
+   * Milliseconds until the soonest quota window reset, when every enabled key is past a
+   * wall. 0 when any key is still spendable.
+   */
+  function soonestWallResetMs(now) {
+    let soonest = 0
+    for (const key of pool.keys) {
+      if (!key.enabled) continue
+      if (wallSeverity(key, pool.limits, now) === null) return 0
+      for (const id of Object.keys(key.budgets ?? {})) {
+        const budget = key.budgets[id]
+        if (!budget || typeof budget.ratio !== 'number' || budget.ratio <= pool.limits.wallFraction) continue
+        const resetAt = Number(budget.resetAt)
+        if (!Number.isFinite(resetAt)) continue
+        const wait = resetAt - now
+        if (wait > 0 && (soonest === 0 || wait < soonest)) soonest = wait
+      }
+    }
+    return soonest
+  }
+
+  /** Loopback candidates, then whatever the host says it is bound to. */
   function pickQuotaOrigin(web, port) {
     if (quotaOriginOk !== null) return quotaOriginOk
     const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
@@ -1075,6 +1127,9 @@ export function apply(ctx, config = {}) {
       }
       if (response === null) {
         const reason = 'quota-unreachable'
+        // Declared here: this block runs before the sibling blocks that used to own the
+        // name, so referring to theirs threw a ReferenceError the caller swallowed.
+        const changed = budgetPollState.ok !== false || budgetPollState.reason !== reason
         budgetPollState = { at: Date.now(), ok: false, reason, keys: 0 }
         if (changed) note({ kind: 'budget-poll-failed', message: reason })
         return { skipped: reason }

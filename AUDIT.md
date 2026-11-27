@@ -2102,3 +2102,37 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 
 测试 profile 文件里出现了**两个** `- id: llm-pi-ai` 块（我手工追加夹具所致）。宿主按顺序合成、后者生效，
 所以运行时干净；但文件里残留的旧块会让手工编辑的人困惑。属于夹具构造问题，不是插件行为，记为低。
+
+### 第四十六轮 audit46-deadcode（2 高危，已修）v0.6.9
+
+审计方向是「找出不会执行的分支」，因为第 43、45 轮的高危都是这个模式。命中了：
+
+#### 高危 1：额度墙从未被当作 QUOTA 上报（插错嵌套层）
+
+`quotaBound` 判断整块写在 `if (lastError === null) {` 里面 → 自身条件恒 false。
+实测（2 把 key，撞 3h 墙）：原码 → `RATE_LIMIT` + `no key left after 1 attempts`；把判断搬到块外 → `QUOTA` + `额度已用尽，约 180 分钟后恢复`。
+该块自 2026-11-25 起就从未生效——即**「撞墙」这件事一直以「限流」的形式报给用户**。
+
+修复：抽出**导出函数** `exhaustionError(lastError, rawSoonestMs)`，两处终局判定共用（`admit` 返回 null 处 + 「all attempts failed」处）。
+另新增 `soonestWallResetMs()`：`soonestRecoveryMs` 只看冷却与 rpm，看不到额度窗口，所以墙的真实恢复时间此前根本没参与判断。
+
+#### 高危 2：`changed` 未定义（我 11-27 自己引入的）
+
+第 41 轮我加的那行 `if (changed) note(...)` 里，`changed` 只在**兄弟分支**里声明；该分支必然抛 ReferenceError，
+被外层 catch 改写成 `reason: "changed is not defined"`——用户看到的失败原因是这句无意义的话，而不是 `quota-unreachable`。
+已在该分支内声明。
+
+#### 其余可证死分支（低，已记录）
+
+- `else if (lastError === null) recordFailure(null)` 不可达；
+- `syncProviderRow` 的 `let skipped = null` 之后再无赋值 → `if (skipped !== null)` 恒 false；`typeof store.set === 'function'` 恒真；
+- 测试钩子 `ctx.__nowForTest=null` 与 `fuse.stage='pass'` 只写不读（钩子做不到它声称的复位）；
+- `let succeeded` 只置 true、从不被读；`Buffer.concat(...).toString()` 的 catch 不可能抛。
+
+#### 顺带确认第 45 轮的修复
+
+客户端 destroy 后**上游 12ms 内 abort**，`inflight` 12 次采样全 0；`closed` 真会置 true，`response.on('close')` 时序正确。
+
+新增用例「墙报 QUOTA、突发不报」：覆盖 null/TRANSPORT/AUTH/短等待/3 小时等待/显式 QUOTA 六种输入。号池单测 181 → **182**。
+
+**第四十六轮判定：2 个高危 -> 连续无高危归零（0/3）**

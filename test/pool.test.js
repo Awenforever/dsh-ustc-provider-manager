@@ -560,3 +560,4 @@ test('a cooldown cannot hide a saturated key when the clock jumps', () => {
   assert.equal(hardBlock(pool.keys[0], pool.limits, t0 + 1_000), 'busy',
     'an absurd cooldown must not skip the saturation check')
 })
+

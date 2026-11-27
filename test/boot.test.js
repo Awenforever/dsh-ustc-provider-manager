@@ -2464,3 +2464,4 @@ test('a client that hangs up releases its key slot', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+

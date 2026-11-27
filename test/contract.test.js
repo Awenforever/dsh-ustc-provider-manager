@@ -154,3 +154,21 @@ test('the edge writes OpenAI-shaped chunks', async () => {
   assert.ok(sseFrame(last).startsWith('data: {'))
   assert.equal(SSE_DONE, 'data: [DONE]\n\n')
 })
+
+test('a wall is reported as quota exhaustion, a burst is not', async () => {
+  // The branch that produced this answer was unreachable for two days: it sat inside
+  // `lastError === null`, where its own condition is always false. Keeping the decision in
+  // one exported function makes it testable without rebuilding a whole pool.
+  const { exhaustionError } = await import('../index.js')
+  assert.equal(exhaustionError(null, 10 * 60_000), null, 'nothing failed, so nothing is exhausted')
+  assert.equal(exhaustionError({ code: 'TRANSPORT' }, 10 * 60_000), null, 'a transport fault is not a quota wall')
+  assert.equal(exhaustionError({ code: 'AUTH' }, 10 * 60_000), null, 'an auth failure is not a quota wall')
+  assert.equal(exhaustionError({ code: 'RATE_LIMIT' }, 60_000), null, 'a one-minute wait is a burst, not a wall')
+  const wall = exhaustionError({ code: 'RATE_LIMIT', status: 429 }, 180 * 60_000)
+  assert.ok(wall !== null, 'a three-hour wait must be reported as exhaustion')
+  assert.equal(wall.code, 'QUOTA')
+  assert.equal(wall.minutes, 180)
+  assert.match(wall.message, /额度已用尽/, 'the message must name the quota: ' + wall.message)
+  const quota = exhaustionError({ code: 'QUOTA' }, 6 * 60_000)
+  assert.equal(quota && quota.code, 'QUOTA', 'an explicit QUOTA error past the threshold stays QUOTA')
+})
