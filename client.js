@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.10';
+    const VERSION = '0.6.11';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -337,6 +337,8 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
     // error and crashed the entire settings section on the real host.
 const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
       const budgetDown = budget !== null && budget.ok === false
+      const admission = extra && extra.admission ? extra.admission : null
+      const degraded = admission !== null && admission.degraded === true
       const availability = total === 0
         ? '还没有 Key'
         : budgetDown
@@ -344,6 +346,14 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
           : usable === total
             ? total + ' 把可用'
             : usable + '/' + total + ' 把可用' + (soonest ? ' · 最近 ' + Math.ceil(soonest / 1000) + 's 恢复' : '')
+      // Serving past a wall is the plugin's whole promise; saying nothing about it makes the
+      // panel claim the pool is healthy while every key is over the line.
+      const degradedLine = degraded
+        ? h('div', { style: STYLE.hint },
+          '已降级服务：' + (admission.reason === 'all-wall' ? '所有 Key 都已过额度墙' : String(admission.reason || 'over the wall'))
+          + (admission.borrowedFrom ? ' · 本次请求从 ' + admission.borrowedFrom + ' 借用' : '')
+          + (admission.tier ? ' · tier ' + admission.tier : ''))
+        : null
 
       const rows = keyList.map((key) => {
         const state = key.state || null;
@@ -400,7 +410,10 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
           : (budget.at ? '额度数据 ' + Math.max(0, Math.round((Date.now() - budget.at) / 1000)) + 's 前' : '额度数据尚未就绪'))
       const migration = extra && extra.migration ? extra.migration : null
       const migrationLine = migration === null ? null : h('div', { style: STYLE.hint },
-        '最近迁移：' + migration.from + ' → ' + (migration.to ?? '?') + '（' + migration.reason + '）')
+        '最近迁移：' + migration.from + ' → ' + (migration.to ?? '?') + '（' + migration.reason + '）'
+        + (Number.isFinite(migration.ttwMs) ? ' · 距墙 ' + Math.max(0, Math.round(migration.ttwMs / 1000)) + 's' : '')
+        + (Number.isFinite(migration.ratio) ? ' · 已用 ' + Math.round(migration.ratio * 100) + '%' : '')
+        + (migration.at ? ' · ' + new Date(migration.at).toLocaleTimeString() : ''))
       const recent = (Array.isArray(extra && extra.log) ? extra.log : []).filter((entry) => entry !== null && typeof entry === 'object').slice(-6)
       const events = recent.length === 0 ? null : h('details', { style: STYLE.hint },
         h('summary', null, '最近事件'),
@@ -410,6 +423,8 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
             + (entry.key ? ' · ' + entry.key : '')
             + (entry.to ? ' → ' + entry.to : '')
             + (entry.code ? ' · ' + entry.code : '')
+            + (typeof entry.reason === 'string' ? ' · ' + entry.reason : '')
+            + (entry.pending ? ' · 待处理 ' + entry.pending : '')
             + (typeof entry.message === 'string' ? ' · ' + entry.message : '')))));
 
       return h('div', { style: STYLE.root },
@@ -424,6 +439,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
         stateStale ? h('div', { style: STYLE.hint, role: 'status' }, '运行状态刷新失败：下面显示的是最后一次成功读取的值') : null,
         orphanLine,
         fuseLine,
+        degradedLine,
         migrationLine,
         h('table', { style: STYLE.table },
           h('thead', null, h('tr', null,

@@ -2150,3 +2150,28 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 如果有测试依赖它，那些测试测的就是假象。这正是第四十六轮高危 1 的同族问题——值存在，但没有读者。
 
 号池单测 182（无新增，全部回归通过）。
+
+### 第四十七轮 audit47-writeonly（0 高危；3 中危已修）v0.6.11
+
+审计方向「只写不读的状态」，命中 3 条中危——全部是**面板没有说实话**，而不是功能缺失：
+
+| 中危 | 明细 | 后果 |
+|---|---|---|
+| `admission`（degraded / all-wall / borrowedFrom / tier） | 计算并暴露，`client.js` 全文无渲染 | 所有 Key 过墙时仍在 tier-2 服务，面板照样写「1 把可用」，降级与「本次请求换了 Key」都无提示 |
+| `note` 载荷的 `reason/id/pending` | 事件列表只渲染 kind/key/to/code/message | 冷启动 `configuration()` 抛错时用户只看到裸字符串 `keys-discovery-failed`，不知道是配置读失败 |
+| `migration.ttwMs/ratio/at` | 只渲染 from/to/reason | 迁移提示丢失「距墙 N 秒 / 已用 96% / 发生时间」，「最近迁移」可能是几小时前的事 |
+
+修复：
+- 事件行追加 `reason` / `待处理 pending`；
+- 新增降级提示行：`已降级服务：所有 Key 都已过额度墙 · 本次请求从 X 借用 · tier 2`；
+- 迁移行追加 `· 距墙 62s · 已用 96% · 时间`。
+
+新增 3 条渲染用例逐一断言这些文字**真的出现在渲染树里**（第 47 轮的问题正是「算了但没显示」，所以必须断言到画面）。号池单测 182 → **185**。
+
+#### 低危（记录未修）
+
+- `discoveredRefs` 每次 apply 读一遍 profile 后丢弃（消费者在 0.4.119 被换成 `legacyOwned=false` 时忘删），且注释仍承诺「profile 声明的 ref 绝不 unset」——**注释在说谎**；
+- `meta.sawEof` / `state.sawDone` / `meta.trailingError` / `key.burnRate` 生产代码零读取；
+- `/state` 里 `provider`、`baseURL`、整份 `keys` 副本、`probing` 前端都不读，每 8s 多传一份。
+
+**第四十七轮判定：0 个高危 -> 连续无高危 1/3**

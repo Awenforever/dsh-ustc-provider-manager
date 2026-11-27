@@ -217,3 +217,51 @@ test('the import button is present in the rendered section', async () => {
     app.dispose()
   }
 })
+
+test('the panel says when it is serving past a wall', async () => {
+  // Serving past a wall is the plugin's promise, so the panel must not look healthy while
+  // every key is over the line. The state carried this and the UI dropped it.
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.6.11',
+    admission: { degraded: true, reason: 'all-wall', tier: 2, borrowedFrom: 'alpha' } }
+  const app = mount({ state })
+  try {
+    await settle(app.runtime)
+    const shown = text(app.render()).join(' ')
+    assert.match(shown, /已降级服务/, 'the panel must admit it is degraded: ' + shown.slice(0, 240))
+    assert.match(shown, /所有 Key 都已过额度墙/, 'it must say why: ' + shown.slice(0, 240))
+    assert.match(shown, /借用/, 'it must say the request borrowed another key: ' + shown.slice(0, 240))
+  } finally {
+    app.dispose()
+  }
+})
+
+test('an event keeps the reason that explains it', async () => {
+  // A bare "keys-discovery-failed" tells the user nothing; the reason is the whole message.
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.6.11',
+    log: [{ kind: 'keys-discovery-failed', reason: 'configuration threw', at: Date.now() }] }
+  const app = mount({ state })
+  try {
+    await settle(app.runtime)
+    const shown = text(app.render()).join(' ')
+    assert.match(shown, /keys-discovery-failed/, 'the event must appear')
+    assert.match(shown, /configuration threw/, 'its reason must appear too: ' + shown.slice(0, 240))
+  } finally {
+    app.dispose()
+  }
+})
+
+test('a migration says how far the abandoned key was from the wall', async () => {
+  const at = Date.now() - 5_000
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.6.11',
+    migration: { from: 'alpha', to: 'beta', reason: 'near-wall:3h', ttwMs: 62_000, ratio: 0.96, at } }
+  const app = mount({ state })
+  try {
+    await settle(app.runtime)
+    const shown = text(app.render()).join(' ')
+    assert.match(shown, /alpha → beta/, 'the migration must appear')
+    assert.match(shown, /距墙 62s/, 'the remaining time must appear: ' + shown.slice(0, 240))
+    assert.match(shown, /已用 96%/, 'the ratio must appear: ' + shown.slice(0, 240))
+  } finally {
+    app.dispose()
+  }
+})
