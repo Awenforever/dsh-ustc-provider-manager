@@ -2005,3 +2005,36 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 现改为 `if (edgeMode) ctx.effect(...)`：adapter 模式**完全不注册** `/v1/chat/completions`。
 
 新增用例：adapter 模式下该路由必须不存在，而 `/import` 仍然可用。号池单测 178 → **179**。
+
+### 第四十四轮 audit44-fixcheck（0 高危；1 项功能回归已修）v0.6.7
+
+**第 43 轮两个高危的修复经实测成立**：
+
+| 项 | 实测 |
+|---|---|
+| 冷启动 ①editor 晚到 | 无 auth → 401，猜测 token → 503；editor 到达后铸令牌并只写 1 行 |
+| 冷启动 ②凭据服务晚到 | 任何 token → 503；服务到达后可用 |
+| 冷启动 ③凭据永久缺失 | 100ms 与 8.6s 后仍 503，**零写入** |
+| 回读边界 | resolve 不存在 / 抛异常 / `""` / 对象 / 数字 / 裸字符串 → **全部 503**，只有「非空字符串且逐字相同」被接受 |
+| 双写 | fast path 直接 return 故 `settle()` 不定义，两路径互斥，每次启动只写 1 次；跨实例重叠各写 1 次但同一 keyed 行，最终仍 1 行 |
+| 边缘令牌 | 双重防线：`_EDGE_TOKEN` 不匹配 + id `lb` 被 reserved-id 拦 |
+
+**唯一放行路径**是凭据库已持有逐字相同的 token（重启桥），非 fail-open。
+
+#### 本轮修复：我自己引入的功能回归
+
+第 43 轮那条正则把**真机上真实存在**的旧 ref 判死：实测拒绝 `USTC_API_KEY`、`USTC1_API_KEY`（AUDIT.md 记录的真机 ref），
+于是存量用户点「从 provider 导入」会得到 0 条。这是修复引入的回归，不是安全漏洞。
+
+改为命名常量 `USTC_KEY_REF = /^USTC(\d*_API_KEY|\d*(?:_POOL)?_[A-Za-z0-9_]*_API_KEY)$/`：
+
+| ref | 结果 |
+|---|---|
+| `USTC_API_KEY` / `USTC1_API_KEY` / `USTC_LJA_API_KEY` | 接受（真实旧形态） |
+| `USTC_POOL_K1_API_KEY` / `USTC2_POOL_WMW_API_KEY` | 接受（池形态） |
+| `USTC_POOL_LB_EDGE_TOKEN` | 拒绝（边缘令牌） |
+| `OPENAI_API_KEY` | 拒绝（外来密钥） |
+
+新增用例同时断言「四个真实 ref 必须可导入」与「外来密钥、边缘令牌必须被拒」。号池单测 179 → **180**。
+
+**第四十四轮判定：0 个高危 -> 连续无高危 1/3**

@@ -2377,3 +2377,34 @@ test('adapter mode does not expose the edge at all', async (t) => {
     'adapter mode must not register the OpenAI edge: ' + JSON.stringify([...ctx.routes.keys()]))
   assert.equal(ctx.routes.has('/plugins/dsh-ustc-provider-manager/import'), true, 'the import route stays available')
 })
+
+test('the import route accepts the refs a real profile actually has', async (t) => {
+  // USTC_API_KEY / USTC1_API_KEY are the refs measured on the operator's own machine.
+  // A guard that rejects them makes the import button silently do nothing.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const refs = ['USTC_API_KEY', 'USTC1_API_KEY', 'USTC_LJA_API_KEY', 'USTC_POOL_K9_API_KEY', 'OPENAI_API_KEY', 'USTC_POOL_LB_EDGE_TOKEN']
+  const providers = {}
+  refs.forEach((ref, index) => { providers['ustc-legacy' + index] = { displayName: 'l' + index, baseURL: 'https://imp.test/', apiKeyEnv: ref } })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/import')
+  const result = await new Promise((resolve) => {
+    const chunks = []
+    route.handler(
+      { method: 'POST', url: '/import', headers: { host: '127.0.0.1:1', 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+        socket: { remoteAddress: '127.0.0.1' }, on(event, handler) { if (event === 'end') handler() } },
+      { writeHead() {}, write(c) { chunks.push(String(c)) }, end(c) { if (c) chunks.push(String(c)); resolve(JSON.parse(chunks.join(''))) }, on() {} },
+    )
+  })
+  const importedRefs = result.keys.map((key) => key.credential).sort()
+  for (const ref of ['USTC_API_KEY', 'USTC1_API_KEY', 'USTC_LJA_API_KEY', 'USTC_POOL_K9_API_KEY']) {
+    assert.ok(importedRefs.includes(ref), ref + ' must be importable: ' + JSON.stringify(importedRefs))
+  }
+  assert.equal(importedRefs.includes('OPENAI_API_KEY'), false, 'a foreign secret must never be imported')
+  assert.equal(importedRefs.includes('USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token must never be imported')
+})

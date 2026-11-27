@@ -1509,6 +1509,16 @@ function desiredProviderRow(existing, action) {
 }
 const EDGE_TOKEN_REF = POOL_REF_PREFIX + 'LB_EDGE_TOKEN'
 
+/**
+ * A credential ref that names a USTC key, in either the legacy shape this plugin adopted
+ * from real profiles (`USTC_API_KEY`, `USTC1_API_KEY`, `USTC_LJA_API_KEY`) or the pooled
+ * shape it writes itself (`USTC_POOL_<SLUG>_API_KEY`).
+ *
+ * The edge token ref (`USTC_POOL_LB_EDGE_TOKEN`) deliberately does not match: importing it
+ * would make the endpoint token deletable as if it were a key.
+ */
+const USTC_KEY_REF = /^USTC(\d*_API_KEY|\d*(?:_POOL)?_[A-Za-z0-9_]*_API_KEY)$/
+
 /** A fresh edge token. Long enough that guessing is not a shortcut. */
 function mintEdgeToken() {
   const bytes = new Uint8Array(24)
@@ -2860,7 +2870,7 @@ async function syncProviderRow(action) {
           if (candidate.id === PROVIDER.replace(/^ustc-/, '')) { rejected.push({ id: candidate.id, reason: 'reserved-id' }); continue }
           // Only USTC key refs belong in the pool. A provider pointing at an unrelated secret
           // would have that secret sent to the USTC gateway as a Bearer token.
-          if (!/^USTC\d*(_POOL)?_[A-Za-z0-9_]*_API_KEY$/.test(candidate.credential)) {
+          if (!USTC_KEY_REF.test(candidate.credential)) {
             rejected.push({ id: candidate.id, reason: 'not-a-ustc-key' }); continue
           }
           if (existing.has(candidate.id) || existingRefs.has(candidate.credential)) { skipped.push(candidate.id); continue }
