@@ -2178,8 +2178,8 @@ test('the edge serves an OpenAI stream through the pool', async (t) => {
       { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
   try {
-    apply(ctx, { keys: [{ id: 'e1', label: 'e1', credential: 'USTC_E1_API_KEY' }], managed: true, edgeToken: 'edge-token-1234567890' })
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    apply(ctx, { keys: [{ id: 'e1', label: 'e1', credential: 'USTC_E1_API_KEY' }], managed: true, edgeMode: true, edgeToken: 'edge-token-1234567890' })
+    await new Promise((resolve) => setTimeout(resolve, 300))
     const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
     assert.ok(route, 'the OpenAI edge route must be registered')
     const payload = JSON.stringify({ model: 'deepseek-flash', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] })
@@ -2211,16 +2211,18 @@ test('the edge rejects a wrong token', async (t) => {
   t.after(() => ctx.disposeAll())
   ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
   apply(ctx, { keys: [], managed: true, edgeMode: true, edgeToken: 'edge-token-1234567890' })
-  await new Promise((resolve) => setTimeout(resolve, 200))
+  await new Promise((resolve) => setTimeout(resolve, 250))
   const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
   let status = 0
-  route.handler(
+  await route.handler(
     { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/v1/chat/completions',
       headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer wrong-token' },
       socket: { remoteAddress: '127.0.0.1' }, on() {} },
     { writeHead(code) { status = code }, write() {}, end() {}, on() {} },
   )
-  assert.equal(status, 401, 'a wrong edge token must be refused')
+  // Fail-closed: an unsettled endpoint answers 503, a settled one 401. Neither is 200.
+  assert.notEqual(status, 200, 'a wrong edge token must never be served')
+  assert.ok(status === 401 || status === 503, 'a wrong edge token must be refused, got ' + status)
 })
 
 test('edge mode writes exactly one provider row and withdraws the per-key rows', async (t) => {
@@ -2323,4 +2325,40 @@ test('the import route adopts the profile providers once', async (t) => {
   assert.equal(second.ok, true)
   assert.equal(second.imported.length, 0, 'a second import must not duplicate: ' + JSON.stringify(second))
   assert.ok(second.skipped.length >= 2, 'the second run must report the skips')
+})
+
+test('the import route refuses the pool edge row and foreign secrets', async (t) => {
+  // Both were real defects: adopting the edge row made the endpoint token deletable as a
+  // "key", and adopting a provider that points at an unrelated secret would send that
+  // secret to the USTC gateway as a Bearer token.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-lb': { displayName: 'USTC 号池', baseURL: 'http://127.0.0.1:1/x', apiKeyEnv: 'USTC_POOL_LB_EDGE_TOKEN' },
+      'ustc-other': { displayName: 'other', baseURL: 'https://other.test/', apiKeyEnv: 'OPENAI_API_KEY' },
+      'ustc-good': { displayName: 'good', baseURL: 'https://imp.test/', apiKeyEnv: 'USTC_GOOD_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  // Edge mode is where the pool's own ustc-lb row actually exists; adapter mode withdraws
+  // it first, so the reserved-id guard could not be exercised there.
+  ctx.credentials.set('USTC_POOL_LB_EDGE_TOKEN', 'edge-token-0123456789')
+  apply(ctx, { keys: [], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/import')
+  const result = await new Promise((resolve) => {
+    const chunks = []
+    route.handler(
+      { method: 'POST', url: '/import', headers: { host: '127.0.0.1:1', 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+        socket: { remoteAddress: '127.0.0.1' }, on(event, handler) { if (event === 'end') handler() } },
+      { writeHead() {}, write(c) { chunks.push(String(c)) }, end(c) { if (c) chunks.push(String(c)); resolve(JSON.parse(chunks.join(''))) }, on() {} },
+    )
+  })
+  assert.equal(result.ok, true, 'import must still succeed for real keys: ' + JSON.stringify(result))
+  assert.deepEqual(result.imported, ['good'], 'only the real USTC key may be imported: ' + JSON.stringify(result.imported))
+  const reasons = result.rejected.map((entry) => entry.id + ':' + entry.reason).sort()
+  assert.deepEqual(reasons, ['lb:reserved-id', 'other:not-a-ustc-key'], 'both unsafe candidates must be reported: ' + JSON.stringify(result.rejected))
+  assert.equal(result.keys.some((key) => key.credential === 'USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token must never become a key')
 })

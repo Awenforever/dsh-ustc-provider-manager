@@ -998,6 +998,40 @@ export function apply(ctx, config = {}) {
     return origin + ROUTE + '/v1'
   }
 
+  /**
+   * Decide whether a presented edge token may spend the pool.
+   *
+   * Returns true, 'unsettled' or 'mismatch'. Never true while no token is settled: the
+   * route spends every key, so "no token yet" must refuse rather than allow.
+   */
+  async function acceptEdgeToken(presented) {
+    if (typeof presented !== 'string' || presented === '') return 'mismatch'
+    if (edgeTokenValue !== null) {
+      if (presented === edgeTokenValue) return true
+      // A mismatch may be a rotation: re-read the store before refusing.
+      const store = ctx.get('credentials')
+      if (store && typeof store.resolve === 'function') {
+        try {
+          const stored = await store.resolve(EDGE_TOKEN_REF)
+          if (stored && stored.value === presented) { edgeTokenValue = presented; return true }
+        } catch { /* fall through to mismatch */ }
+      }
+      return 'mismatch'
+    }
+    // Not settled in memory: the store may already hold the token from an earlier run.
+    const store = ctx.get('credentials')
+    if (store && typeof store.resolve === 'function') {
+      try {
+        const stored = await store.resolve(EDGE_TOKEN_REF)
+        if (stored && typeof stored.value === 'string' && stored.value !== '' && stored.value === presented) {
+          edgeTokenValue = stored.value
+          return true
+        }
+      } catch { /* fall through to unsettled */ }
+    }
+    return 'unsettled'
+  }
+
   async function refreshBudgets() {
     if (budgetFetchInFlight) return { skipped: 'in-flight' }
     const web = ctx.get('webServer')
@@ -1924,6 +1958,11 @@ async function syncProviderRow(action) {
         }
       }
       if (cancelled) return
+      if (edgeMode && edgeTokenValue === null) {
+        await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
+          note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+        })
+      }
       try {
         if (!edgeMode) registration = ctx.llm.registerAdapter([PROVIDER], adapter)
         if (cancelled) {
@@ -2814,12 +2853,21 @@ async function syncProviderRow(action) {
         const existingRefs = new Set(currentKeys().map((key) => key.credential))
         const imported = []
         const skipped = []
+        const rejected = []
         for (const candidate of candidates) {
+          // The pool's own provider row points at the edge token; adopting it would make the
+          // token deletable as a "key" and withdraw the row.
+          if (candidate.id === PROVIDER.replace(/^ustc-/, '')) { rejected.push({ id: candidate.id, reason: 'reserved-id' }); continue }
+          // Only USTC key refs belong in the pool. A provider pointing at an unrelated secret
+          // would have that secret sent to the USTC gateway as a Bearer token.
+          if (!/^USTC\d*(_POOL)?_[A-Za-z0-9_]*_API_KEY$/.test(candidate.credential)) {
+            rejected.push({ id: candidate.id, reason: 'not-a-ustc-key' }); continue
+          }
           if (existing.has(candidate.id) || existingRefs.has(candidate.credential)) { skipped.push(candidate.id); continue }
           imported.push(candidate)
         }
         if (imported.length === 0) {
-          json(response, { ok: true, imported: [], skipped, keys: currentKeys() })
+          json(response, { ok: true, imported: [], skipped, rejected, keys: currentKeys() })
           return
         }
         const saved = await persistKeys((base) => base.concat(imported.map((key) => ({
@@ -2830,7 +2878,7 @@ async function syncProviderRow(action) {
         if (!saved.ok) { json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown') }); return }
         pool.configure(saved.next ?? currentKeys())
         note({ kind: 'keys-imported', count: imported.length, skipped: skipped.length })
-        json(response, { ok: true, imported: imported.map((key) => key.id), skipped, keys: currentKeys() })
+        json(response, { ok: true, imported: imported.map((key) => key.id), skipped, rejected, keys: currentKeys() })
       })
     },
   }), 'dsh-ustc-provider-manager: import route')
@@ -2845,10 +2893,12 @@ async function syncProviderRow(action) {
       // Compare against the value this instance settled on: syncEdgeRow mints one at boot
       // when the user has not configured any, so a hardcoded config check would reject every
       // request in the common case.
-      if (edgeTokenValue !== null) {
-        const auth = typeof request.headers.authorization === 'string' ? request.headers.authorization : ''
-        const presented = auth.startsWith('Bearer ') ? auth.slice(7) : ''
-        if (presented !== edgeTokenValue) { json(response, { error: { message: 'invalid edge token' } }, 401); return }
+      const auth = typeof request.headers.authorization === 'string' ? request.headers.authorization : ''
+      const presented = auth.startsWith('Bearer ') ? auth.slice(7) : ''
+      const accepted = await acceptEdgeToken(presented)
+      if (accepted !== true) {
+        json(response, { error: { message: accepted === 'unsettled' ? 'edge token not ready' : 'invalid edge token' } }, accepted === 'unsettled' ? 503 : 401)
+        return
       }
       const body = await readBody(request)
       if (body === null) { json(response, { error: { message: 'invalid body' } }, 400); return }

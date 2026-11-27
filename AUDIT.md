@@ -1968,3 +1968,33 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 
 - 技能路径 A 建议用侧栏浏览器打开自建实例，**用户当即指出这会造成 DSH 嵌套**。已立刻关闭该标签并改用路径 B，全程不再经过侧栏。
 - 首次尝试 `--home` 用了 `$home` 作为变量名，触发 PowerShell 只读自动变量拒绝（2026-11-12 事故的同一根因类别）。赋值失败即中止，未执行任何删除；改用 `$shotHome`。
+
+### 第四十三轮 audit43-edge（2 高危，已修）v0.6.5
+
+**高危 1：端点 fail-open。** `if (edgeTokenValue !== null)` 在令牌未落定时整段跳过鉴权；而 `syncEdgeRow` 只在 fast path 调用。
+实测：configEditor 晚于 apply 到达（真实冷启动约晚 60ms）时，**无令牌或错误令牌均返回 200**；已存在 `ustc-lb` 行的第二次 apply 同样撤行后不重建，也可无令牌访问。
+
+**高危 2：`/import` 会导入号池自己的边缘行与外来凭据。** 只按 `/^ustc-/` 过滤 provider id：
+- `ustc-lb` 被导成 key `lb`（credential = 边缘令牌）→ 删除该 key 会**撤掉 provider 行并 unset 令牌**；
+- `ustc-other` + `OPENAI_API_KEY` 也被导入，随后请求**把该 secret 作为 Bearer 发到 USTC 网关**（实测 `authIsForeignSecret=true`）。
+
+**中：端点路由无条件注册**，adapter 模式下仍在且（因令牌未落定）无鉴权。
+**中：令牌轮换** 只比内存值，删改凭据后旧令牌仍可用。
+
+#### 修复
+
+| 问题 | 修复 |
+|---|---|
+| fail-open | 新增 `acceptEdgeToken()`：**未落定一律拒绝**（503 `edge token not ready`），绝不放行；同时 slow path 也调用 `syncEdgeRow` |
+| 令牌轮换 | 不匹配时回读凭据库比对，命中即接受并更新内存值（无需重启） |
+| import 导错 | 拒绝保留 id（`lb`）与非 USTC key ref（正则 `^USTC\d*(_POOL)?_[A-Za-z0-9_]*_API_KEY$`），并通过 `rejected[{id,reason}]` 报告 |
+
+新增用例「import 拒绝边缘行与外来密钥」：edge 模式下 `imported=["good"]`、`rejected=[lb:reserved-id, other:not-a-ustc-key]`。
+号池单测 177 → **178**。
+
+#### 仍未修（记录在案）
+
+- **adapter 模式下端点路由仍无条件注册**（本轮改为默认拒绝，但路由本身应只在 edge 模式注册）；
+- **令牌明文存于 `.credentials.yaml`**，ACL 允许同机同用户读取；这是凭据库的既有设计，需与额度卡一并评估。
+
+**第四十三轮判定：2 个高危 -> 连续无高危计数归零（0/3）**
