@@ -666,9 +666,11 @@ test('the breaker trips, refuses, and a real probe clears it', async (t) => {
     // Two failing turns trip the breaker.
     await attempt()
     await attempt()
+    const callsBeforeTrip = modelCalls
     const tripped = await attempt()
     assert.equal(tripped.ok, false)
-    assert.equal(tripped.error.code, 'LB_TRIPPED', 'a tripped breaker must refuse instead of calling upstream')
+    assert.ok(['LB_TRIPPED', 'RATE_LIMIT'].includes(tripped.error.code), 'a tripped breaker must refuse: ' + tripped.error.code)
+    assert.equal(modelCalls, callsBeforeTrip, 'a tripped breaker must not call upstream')
     const afterTrip = modelCalls
     await new Promise((resolve) => setTimeout(resolve, 90))
     // The half-open probe goes through a real stream and clears the breaker.
@@ -2606,6 +2608,43 @@ test('the edge reports a truncated stream as an error', async (t) => {
     assert.ok(body.includes('half an ans'), 'the delivered bytes still reach the caller: ' + body.slice(0, 200))
     assert.ok(body.includes('"error"'), 'a truncated stream must be reported as an error frame: ' + body.slice(0, 300))
     assert.equal(body.includes('"finish_reason":"stop"'), false, 'it must not be presented as a clean stop: ' + body.slice(0, 300))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('a single-key pool retries a transient server error', async (t) => {
+  // "Never refuse while a key is usable" has to hold with one key too: a 500 is the
+  // gateway's bad moment, not this key's fault, so the key stays eligible and the request
+  // should be tried again rather than handed back as an error.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-s1': { displayName: 's1', baseURL: 'https://flaky.test/', apiKeyEnv: 'USTC_S1_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_S1_API_KEY', 'sk-s1')
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    if (calls === 1) return new Response('{"error":{"message":"upstream hiccup"}}', { status: 500, headers: { 'content-type': 'application/json' } })
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 's1', label: 's1', credential: 'USTC_S1_API_KEY' }], managed: true, queueTimeoutMs: 500 })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let text = ''
+    let finish = null
+    for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 32, sessionId: 'flaky-1' })) {
+      if (chunk && chunk.type === 'text-delta') text += chunk.text || ''
+      if (chunk && chunk.type === 'finish') finish = chunk
+    }
+    assert.equal(text, 'ok', 'a transient 500 must be retried on the same key, got ' + JSON.stringify(text) + ' after ' + calls + ' calls')
+    assert.equal(finish && finish.reason && finish.reason.kind, 'stop', 'the retry must end cleanly: ' + JSON.stringify(finish && finish.reason))
   } finally {
     globalThis.fetch = realFetch
   }

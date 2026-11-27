@@ -678,10 +678,26 @@ export function apply(ctx, config = {}) {
     // key fails keeps retrying the bad key on every following turn.
     const hadBinding = scope !== null && pool.sticky.has(scope)
     const tried = new Set()
+    // Bounded same-key retries for transient failures. `tried` means "do not ask this key
+    // twice in one request", which is right for a refusal but wrong for a gateway hiccup:
+    // the key is still eligible, so refusing would break the pool's own promise.
+    const transientRetries = new Map()
+    const MAX_TRANSIENT_RETRIES = 2
 
     const maxRounds = Math.max(1, pool.keys.length)
     let passes = 0
-    for (let round = 0; round < maxRounds * 2; round++) {
+    for (let round = 0; round < maxRounds * (2 + MAX_TRANSIENT_RETRIES * 2); round++) {
+      // Re-check every round: the attempt that just failed may have tripped the breaker.
+      // Same code and same refusal as the entry check, so a caller cannot tell (or care)
+      // whether the breaker opened before or during its request.
+      if (round > 0 && fuseBlocked()) {
+        note({ kind: 'fuse-blocked', failures: fuse.failures })
+        const wait = Math.max(0, retryReportCapMs())
+        throw new UpstreamError('号池熔断中：连续失败 ' + fuse.failures + ' 次，稍后自动恢复', {
+          code: 'LB_TRIPPED',
+          failure: { message: 'pool fuse is open', code: 'LB_TRIPPED', providerRetryAfterMs: wait },
+        })
+      }
       if (tried.size >= pool.keys.length) {
         if (passes >= 1) break
         const soonest = soonestRecoveryMs(Date.now())
@@ -843,7 +859,12 @@ export function apply(ctx, config = {}) {
         const code = error && error.code ? error.code : 'TRANSPORT'
         const status = error && Number.isFinite(error.status) ? error.status : 0
         note({ kind: 'attempt-failed', rid, scope, key: key.id, code, message: scrub(String(error && error.message || error)).slice(0, 200) })
-        pool.noteKeyError(key.id, { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
+        // A transient failure with nothing delivered yet will be retried on this same key.
+        // That retry is still the same request, so it must not strike or rest the key twice.
+        const transientFault = code === 'SERVER' || code === 'TRANSPORT' || code === 'TIMEOUT' || code === 'STREAM_CLOSED'
+        const willRetrySameKey = transientFault && yielded === 0
+          && (transientRetries.get(key.id) ?? 0) < MAX_TRANSIENT_RETRIES
+        if (!willRetrySameKey) pool.noteKeyError(key.id, { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
         // A store that is still starting up is nobody's fault: it must not cool the key.
     const keyScopedEarly = code === 'RATE_LIMIT' || code === 'QUOTA' || code === 'AUTH' || code === 'MISSING_CREDENTIAL'
         // A credential-store failure is global, not this key's fault: blaming the key
@@ -852,7 +873,7 @@ export function apply(ctx, config = {}) {
         // Strike is normally attributed when another key serves the same request (see the
         // success path). With a single key there is nobody else to blame, so a repeated
         // failure is this key's own.
-        if (pool.keys.length === 1 && !storeFailure && code !== 'STORE_NOT_READY') {
+        if (pool.keys.length === 1 && !storeFailure && !willRetrySameKey && code !== 'STORE_NOT_READY') {
           pool.strike(key.id, Date.now(), { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
         }
         // A pool-wide failure (shared gateway 5xx, network) says nothing about this key.
@@ -893,7 +914,7 @@ export function apply(ctx, config = {}) {
                 // The window reset is OUR own rest, not a delay we ask the host to wait:
                 // clamping it to maxDelayMs would put the key back before the window opens.
                 : (Number.isFinite(resetWait) && resetWait > 0 ? Math.min(resetWait, 6 * 3600_000) : undefined))
-          pool.onRateLimited(key.id, Date.now(), restMs, status)
+          if (!willRetrySameKey) pool.onRateLimited(key.id, Date.now(), restMs, status)
         }
         // Once bytes reached the caller a retry would duplicate the answer, so the
         // stream is closed with an error finish instead -- exactly what a direct
@@ -929,6 +950,11 @@ export function apply(ctx, config = {}) {
           || code === 'STORE_NOT_READY'
         if (!retryable) throw scrubError(error)
         // Network and gateway failures say nothing about this key: do not idle it.
+        // If nothing reached the caller yet, allow a bounded retry on the same key.
+        if (willRetrySameKey) {
+          transientRetries.set(key.id, (transientRetries.get(key.id) ?? 0) + 1)
+          tried.delete(key.id)
+        }
       } finally {
         pool.release(key.id)
       }
