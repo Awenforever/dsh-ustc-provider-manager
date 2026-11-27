@@ -2038,3 +2038,20 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 新增用例同时断言「四个真实 ref 必须可导入」与「外来密钥、边缘令牌必须被拒」。号池单测 179 → **180**。
 
 **第四十四轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 0.6.7 真机回归：加固后端点仍可用（自建实例 + 真实凭据库）
+
+在 `.scratch/shothome`（profile `web`，预装 0.6.7，2 把夹具 key）起真实实例，直接打端点：
+
+| 请求 | 结果 |
+|---|---|
+| 无 `Authorization` | **401** |
+| `Bearer wrong-token-xxxxxxxx` | **401** |
+| `Bearer <从凭据库读出的真实令牌>` | **200**，`data: {"error":{"message":"all attempts failed: missing credential USTC_POOL_BETA_API_KEY","type":"pool_error"}}` |
+
+第三条同时证明两件事：
+
+1. **鉴权通过**（换作 fail-open 的旧版本，无令牌也会得到 200，此处不是）；
+2. **重试迭代生效**：夹具 key 没有凭据，池子依次尝试到 `BETA` 才放弃——说明端点路径确实在换 key，而不是只试第一把。
+
+错误以 SSE 帧返回（`data: {...}`），符合「pi-ai 已在流式、读不到 500」的设计。
