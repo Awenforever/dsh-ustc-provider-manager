@@ -2710,3 +2710,57 @@ test('a sticky session moves to a healthy key instead of retrying the same one',
     globalThis.fetch = realFetch
   }
 })
+
+test('a transient hiccup still gets a retry after a broken sibling key fails', async (t) => {
+  // Round 52 measured this: preferring "another key" cancelled the same-key retry, and when
+  // that other key was eligible but broken (401) the request failed even though the flaky key
+  // would have served on a second try. Order-independent fixture.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-n1': { displayName: 'n1', baseURL: 'https://n.test/', apiKeyEnv: 'USTC_N1_API_KEY' },
+      'ustc-n2': { displayName: 'n2', baseURL: 'https://n.test/', apiKeyEnv: 'USTC_N2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_N1_API_KEY', 'sk-n1')
+  ctx.credentials.set('USTC_N2_API_KEY', 'sk-n2')
+  const realFetch = globalThis.fetch
+  let flakyKey = null
+  const sequence = []
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && init.headers.authorization) || '')
+    if (auth === '') return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
+    sequence.push(auth)
+    if (flakyKey === null) { flakyKey = auth; return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } }) }
+    if (auth === flakyKey) {
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    return new Response('{"error":"invalid key"}', { status: 401, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'n1', label: 'n1', credential: 'USTC_N1_API_KEY' },
+      { id: 'n2', label: 'n2', credential: 'USTC_N2_API_KEY' },
+    ], managed: true, queueTimeoutMs: 300 })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let text = ''
+    let finish = null
+    let failure = null
+    try {
+      for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'sib-1' })) {
+        if (chunk.type === 'text-delta') text += chunk.text || ''
+        if (chunk.type === 'finish') finish = chunk
+      }
+    } catch (error) { failure = error }
+    assert.equal(failure, null, 'the request must not fail while a retry could still work: ' + (failure && failure.code) + ' seq=' + sequence.length)
+    assert.equal(text, 'ok', 'the flaky key must eventually serve, got ' + JSON.stringify(text))
+    assert.equal(finish && finish.reason && finish.reason.kind, 'stop', 'and it must end cleanly')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

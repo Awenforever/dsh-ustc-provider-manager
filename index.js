@@ -683,6 +683,10 @@ export function apply(ctx, config = {}) {
     // the key is still eligible, so refusing would break the pool's own promise.
     const transientRetries = new Map()
     const MAX_TRANSIENT_RETRIES = 2
+    // A transient failure whose retry was postponed because another key looked available.
+    // That other key can turn out to be broken (401, missing credential); the postponed
+    // retry is then the only way to serve the request.
+    const deferredRetries = new Set()
 
     const maxRounds = Math.max(1, pool.keys.length)
     let passes = 0
@@ -700,6 +704,15 @@ export function apply(ctx, config = {}) {
       }
       if (tried.size >= pool.keys.length) {
         if (passes >= 1) break
+        // Before giving up, honour a postponed retry. This must come before the recovery
+        // check below: a broken sibling is rested for minutes, so soonest > budget would
+        // break out while the flaky key is still perfectly usable.
+        const deferred = [...deferredRetries].find((id) => (transientRetries.get(id) ?? 0) < MAX_TRANSIENT_RETRIES)
+        if (deferred !== undefined) {
+          transientRetries.set(deferred, (transientRetries.get(deferred) ?? 0) + 1)
+          tried.delete(deferred)
+          continue
+        }
         const soonest = soonestRecoveryMs(Date.now())
         // Nothing is recovering: a second pass would just repeat every failed call.
         if (!(soonest > 0) || soonest > queueTimeoutMs) break
@@ -960,6 +973,9 @@ export function apply(ctx, config = {}) {
         if (!retryable) throw scrubError(error)
         // Network and gateway failures say nothing about this key: do not idle it.
         // If nothing reached the caller yet, allow a bounded retry on the same key.
+        if (transientFault && yielded === 0 && (transientRetries.get(key.id) ?? 0) < MAX_TRANSIENT_RETRIES) {
+          deferredRetries.add(key.id)
+        }
         if (willRetrySameKey) {
           transientRetries.set(key.id, (transientRetries.get(key.id) ?? 0) + 1)
           tried.delete(key.id)
