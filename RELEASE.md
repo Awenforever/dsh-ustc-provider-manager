@@ -54,3 +54,13 @@ git remote, so no tag was pushed and no GitHub release was created for it.
 | `dsh-ustc-quota-1.3.35.tgz` | 53733 | `E9024CC7C7A7F51B233EDE45517AE2EE51BF0368522A12E883BF3B15F6EAB323` | `v1.3.35` |
 
 Copies live in `.scratch/release-final/`. Verify with `Get-FileHash -Algorithm SHA256` before installing.
+## Pilot status (invictus, isolated profile `pilot`)
+
+Verified on 2026-11-27 with the packaged artifacts:
+
+- both plugins installed through `dsh plugin --profile pilot add <tgz>`; versions report 0.4.124 / 1.3.35;
+- `/state` and `/snapshot` answer; a real model request succeeds (`selftest n=2` → 2/2, dispatched to the pool key);
+- fuse drill: 5 trips → blocked; the next request is refused in 250 ms with 0 upstream calls; `/reset` restores pass and requests succeed again.
+
+Not yet done: the rollback drill on the pilot profile (tool-call timeouts stopped it), the desktop-window
+visual check, and switching the default model (needs operator approval).

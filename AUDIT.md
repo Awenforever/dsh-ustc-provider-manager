@@ -1687,3 +1687,41 @@ cleanup `-DryRun` 零写、实跑删 provider 行与 key 列表、凭据默认�
 | 40 | 0 | 1/3 |
 | 41 | 0 | 2/3 |
 | 42 | 0 | **3/3 达标** |
+
+### B 阶段试点（invictus，隔离 profile `pilot`）—— 部分完成
+
+按「默认模型不变」的要求，**没有动 desktop profile**；在 invictus 上另建了隔离 profile `pilot`：
+
+```
+dsh --profile pilot --from-default-profile web        # 从出厂 web 模板新建
+dsh plugin --profile pilot add dsh-ustc-provider-manager-0.4.124.tgz   # 官方接口
+dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
+```
+
+安装结果：`dependencies` 与 `bundles` 均含两个插件；`node_modules/dsh-ustc-provider-manager` 的 VERSION = **0.4.124**。
+
+#### 已验证（真实实例，`--profile pilot --port 47610`）
+
+| 项 | 结果 |
+|---|---|
+| `/state` | `version=0.4.124 keys=1 fuse=pass budget={ok:true,keys:1}` |
+| `/snapshot` | `pluginVersion=1.3.35 keys=1 source=config` |
+| **真实模型请求** | `selftest n=2` → **2/2 成功**，`byKey={pilot1:2}` |
+| **熔断演练** | `/trip`×5 → `stage=blocked failures=5`；随后 `selftest n=1` **250ms 被拒**（`号池熔断中：连续失败 5 次`），`served` 不变（0 次上游） |
+| **熔断恢复** | `/reset` → `stage=pass failures=0`，再 `selftest n=2` → **2/2 成功** |
+
+凭据复用既有的 `USTC_API_KEY`，**未写入任何新密钥**。
+
+#### 未完成
+
+| 项 | 状态 | 原因 |
+|---|---|---|
+| 回滚演练（`rollback-default-model.ps1 -Profile pilot -Provider ustc-wjh`） | **未执行** | 每次调用该脚本的工具调用在 30 分钟后超时（见下） |
+| 桌面窗口视觉验收 | 未做 | 需要真实桌面交互，本轮未进行 |
+| 切换到默认模型 | **未做**（按目标要求需用户批准） | — |
+
+#### 本轮环境问题（阻塞项）
+
+多次 `pwsh` 工具调用在 **1800s 超时**后返回（`Auto review ... TIMEOUT / RATE_LIMIT`），包括：
+`dsh --dump-config`、建 pilot profile、启动实例、回滚演练。已成功的调用都是**短命令**。
+这是审批自动审查与子 agent 共用同一模型额度导致的，不是插件缺陷。
