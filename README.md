@@ -180,6 +180,11 @@ powershell -ExecutionPolicy Bypass -File %TEMP%\cleanup-uninstall.ps1 -Profile d
 
 ## 已知限制
 
+- **手工改 `.credentials.yaml` 后需要重启实例**：凭据库在启动时读入并缓存，直接编辑文件不会被运行中的实例看到。
+  （在设置页添加/删除 Key 走的是插件自身接口，立即生效，不需要重启。）
+- **一把 Key 报 `MISSING_CREDENTIAL` 会被冷却 60 秒**：这期间该 Key 不参与调度；补齐凭据并重启后立即恢复。
+
+
 - **单把 Key 时熔断仍会触发，只是更慢**：唯一的 Key 连续失败后会被 strike 冷却 60 秒，冷却内的请求在准入处直接返回「冷却中」而不计入熔断；但每次真正发到上游的尝试都会计数，累计到阈值（默认 5 次）仍会熔断 60 秒。
 - **无 webServer 的环境（headless CLI）不会激活**：插件声明依赖 `webServer`，该服务不存在时会一直等待，进程挂起。桌面版不受影响。
 - 设置页表格里，空闲的 Key 使用主题次要色，不是固定的灰色。
