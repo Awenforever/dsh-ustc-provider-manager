@@ -2136,3 +2136,17 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 新增用例「墙报 QUOTA、突发不报」：覆盖 null/TRANSPORT/AUTH/短等待/3 小时等待/显式 QUOTA 六种输入。号池单测 181 → **182**。
 
 **第四十六轮判定：2 个高危 -> 连续无高危归零（0/3）**
+
+### 0.6.10：清掉第四十六轮记录的四处死代码
+
+| 位置 | 问题 | 处置 |
+|---|---|---|
+| 测试钩子 `__resetFuseForTest` | 写 `fuse.stage = 'pass'`，但 `fuse` 没有 `stage` 字段（`/state` 的 stage 由 `fuseStage()` 推导）→ 「复位熔断」的测试其实什么也没复位 | 改为清 `failures` / `trippedAt` / `probeAt`（`fuseStage()` 真正读的字段） |
+| `syncProviderRow` 的 `let skipped = null` | 之后再无赋值，`if (skipped !== null)` 恒假；移除声明后该判断会变成 ReferenceError | 一并删除 |
+| `streamImpl` 的 `let succeeded` | 只置 true、从未被读 | 删除 |
+| `recordFailure(null)` 的 `else if` 分支 | 不可达 | 保留（无害），记录在案 |
+
+第 1 项值得单独说：**一个测试钩子写进了不存在的字段，于是「它能复位熔断」这件事从未成立**。
+如果有测试依赖它，那些测试测的就是假象。这正是第四十六轮高危 1 的同族问题——值存在，但没有读者。
+
+号池单测 182（无新增，全部回归通过）。

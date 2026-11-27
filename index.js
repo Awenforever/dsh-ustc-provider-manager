@@ -279,11 +279,12 @@ export function apply(ctx, config = {}) {
     ctx.__poolForTest = pool
     ctx.__refreshBudgetsForTest = () => refreshBudgets()
     ctx.__forceFuseTrippedAt = (value) => { fuse.trippedAt = value }
-    ctx.__nowForTest = null
+    // There is no `fuse.stage`: the reported stage is derived (fuseStage()). Writing one
+    // made "reset the fuse" look like it worked while the state still read as tripped.
     ctx.__resetFuseForTest = () => {
-      fuse.stage = 'pass'
       fuse.failures = 0
       fuse.trippedAt = 0
+      fuse.probeAt = 0
     }
   }
 
@@ -643,7 +644,6 @@ export function apply(ctx, config = {}) {
     // Monotonic like the wait itself: a wall-clock deadline is stretched by a rollback.
     const queueDeadline = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function' ? performance.now() : Date.now()) + queueTimeoutMs
     let gate = null
-    let succeeded = false
     let lastError = null
     const rid = Math.random().toString(36).slice(2, 10)
     try {
@@ -804,7 +804,6 @@ export function apply(ctx, config = {}) {
           }
         }
         recordSuccess()
-        succeeded = true
         pool.clearKeyError(key.id)
         note({ kind: 'served', rid, scope, key: key.id, elapsedMs: Date.now() - startedAt })
         // Only a conversation without a live binding adopts this key; a borrow or a
@@ -1685,7 +1684,6 @@ async function syncProviderRow(action) {
     } else if (JSON.stringify(currentProviders[providerId]) === JSON.stringify(wanted.row)) {
       return { ok: true, unchanged: true }
     }
-    let skipped = null
     try {
       await editor.edit(entry, (current) => {
         const next = Object.assign({}, current)
@@ -1695,7 +1693,6 @@ async function syncProviderRow(action) {
         next.providers = providers
         return next
       })
-      if (skipped !== null) return { ok: false, reason: skipped }
       return { ok: true, unchanged: false }
     } catch (error) {
       const message = String(error && error.message || error)
