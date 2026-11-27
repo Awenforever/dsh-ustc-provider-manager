@@ -2224,3 +2224,30 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 新增用例「重启永不把池行当 Key」。号池单测 185 → **186**。
 
 **第四十八轮判定：2 个高危 -> 连续无高危归零（0/3）**
+
+### 第四十八轮补充：慢路径会重建 per-key 行（真机复现并修复）v0.6.14
+
+按纪律先在**真机复现第 48 轮的两个高危场景**（新建 home、装 0.6.13、放入 2 条旧 per-key 行 + key 列表）：
+
+| 步骤 | 结果 |
+|---|---|
+| 首启（0.6.13） | 旧行被撤回、只留 `ustc-lb`；`/keys` = legacy1,legacy2；**无假 lb key** |
+| 重启（0.6.13） | `/keys` 仍无假 lb ✅ **但 composed 配置里 `ustc-legacy1/2` 又回来了** ❌ |
+
+即第 48 轮的高危 1、2 修好了，却暴露出**新的迁移缺陷**：首启撤回、二启重建，设置-模型又是 3 条。
+
+根因：fast path 的 backfill 有 `edgeMode` 守卫，**slow path（settle）没有**。二次启动走慢路径，
+于是 `backfillProviderRows` 按 key 逐条写回 provider 行。
+
+修复：slow path 同样按 edgeMode 分支——edge 下只 `syncEdgeRow` + `withdrawKeyRows`，不 backfill、不 adoptOrphans。
+
+**真机复验（0.6.14）**：放入旧行 → 首启 → 重启 → `dump-config` 的 providers **只有 `ustc-lb`**，
+`/keys` = legacy1,legacy2，日志 `reserved-row-removed,edge-mode`。
+
+新增用例「重启不会为每把 Key 重建 provider 行」。号池单测 186 → **187**。
+
+#### 这一条说明了什么
+
+第 48 轮审计报的是「迁移后旧行未撤回」，我修了 `withdrawKeyRows` 的遍历来源，单测通过；
+**但真机二启仍然复发**——因为还有第二条写入路径没被守卫。单测用的是 fast path 的桩，永远走不到 slow path。
+这与第 43 轮「单测桩永远同步就绪」是同一类盲区：**桩淘汰掉的正是真实启动路径**。

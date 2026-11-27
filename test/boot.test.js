@@ -2499,3 +2499,21 @@ test('a restart never turns the pool row into a key', async (t) => {
   assert.deepEqual(ids, ['real'], 'only the real key may be discovered, got ' + JSON.stringify(ids))
   assert.equal(result.keys.some((key) => key.credential === 'USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token is never a key')
 })
+
+test('a restart does not recreate a provider row per key', async (t) => {
+  // Measured on a real second boot: migration removed the per-key rows on the first boot,
+  // then the slow path's backfill wrote one back per key. Settings - Models showed three
+  // providers again even though the pool is meant to expose exactly one.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_POOL_K1_API_KEY', 'sk-1')
+  applyRaw(ctx, { keys: [{ id: 'k1', label: 'k1', credential: 'USTC_POOL_K1_API_KEY' }], managed: true, edgeMode: true, edgeToken: 'edge-token-0123456789' })
+  await new Promise((resolve) => setTimeout(resolve, 450))
+  const providers = (rows[0].entry.options.config && rows[0].entry.options.config.providers) || rows[0].override.providers || {}
+  const ids = Object.keys(providers).sort()
+  assert.deepEqual(ids, ['ustc-lb'], 'edge mode must expose exactly one provider, got ' + JSON.stringify(ids))
+})

@@ -2057,9 +2057,18 @@ async function syncProviderRow(action) {
       // Only now: this edits the same config file the withdrawal just wrote.
       void (async () => {
       // Serial: backfill and adoption both need the config editor's file lock.
-      await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
-      await adoptOrphans(() => cancelled).catch(() => { /* adoption is best effort */ })
-      await withdrawOrphanedRows(() => cancelled).catch(() => { /* cosmetic */ })
+      if (edgeMode) {
+        // One provider row, written by syncEdgeRow above. Backfilling here would recreate a
+        // row per key, which is exactly what migration removed.
+        await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
+          note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+        })
+        await withdrawKeyRows(() => cancelled).catch(() => { /* migration is best effort */ })
+      } else {
+        await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
+        await adoptOrphans(() => cancelled).catch(() => { /* adoption is best effort */ })
+        await withdrawOrphanedRows(() => cancelled).catch(() => { /* cosmetic */ })
+      }
       if (cancelled) return
       // Both registration paths ask for one poll after the services are up; the startup
       // poll usually ran too early and its answer was cached as empty.
