@@ -1910,3 +1910,21 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 1. 「设置-USTC号池」页的一键导入与 key 管理（用户明确要求）；
 2. 端点返回的 `delta` 在本次实测中为空（`finish_reason: stop` 正常）——上游对极短 `max_tokens` 的回复可能为空，需用正常 `max_tokens` 复测确认文本透传；
 3. desktop profile 的默认模型切换（需用户批准）。
+
+### 0.6.2：文本透传确认 + 一键导入路由
+
+**文本透传确认**（此前一次 `delta` 为空是我用了 `max_tokens: 16`）：
+用 `max_tokens: 256` 请求 `Reply with exactly: pool-ok` → 端点 **200**，解析 SSE 得到 `text = pool-ok`。
+即 `max_tokens` 原样透传、上游文本完整回到调用方。
+
+**一键导入**：新增 `POST /plugins/dsh-ustc-provider-manager/import`
+
+- 复用既有 `discoverKeysFromConfig`（从 profile 的 `ustc-*` provider 行提取 id/label/凭据 ref）；
+- 已存在的 id 或凭据 ref 跳过，不重复；
+- 走 `withWriteLock` + `persistKeys`，与其它 key 写同一把锁；
+- 返回 `{ imported: [...ids], skipped: [...], keys: [...] }`；
+- 记 `keys-imported` 事件。
+
+新增用例：首次导入两条、第二次导入 0 条且 `skipped` 报告两条。
+
+号池单测 175 → **176**。

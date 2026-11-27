@@ -2287,3 +2287,40 @@ test('edge mode mints a token when none is configured', async (t) => {
   const second = await ctx2.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
   assert.equal(second.value, first.value, 'a stored token must be reused')
 })
+
+test('the import route adopts the profile providers once', async (t) => {
+  // A user who configured ustc-* providers by hand should not have to retype the secrets.
+  // The route adopts them; a second run must not duplicate anything.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-imp1': { displayName: 'imp1', baseURL: 'https://imp.test/', apiKeyEnv: 'USTC_IMP1_API_KEY' },
+      'ustc-imp2': { displayName: 'imp2', baseURL: 'https://imp.test/', apiKeyEnv: 'USTC_IMP2_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  // Start with an empty managed list so discovery has something to import.
+  apply(ctx, { keys: [], managed: true })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/import')
+  assert.ok(route, 'the import route must be registered')
+  const call = () => new Promise((resolve) => {
+    const chunks = []
+    route.handler(
+      { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/import',
+        headers: { host: '127.0.0.1:1', 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+        socket: { remoteAddress: '127.0.0.1' },
+        on(event, handler) { if (event === 'end') handler() } },
+      { writeHead() {}, write(chunk) { chunks.push(String(chunk)) }, end(chunk) { if (chunk) chunks.push(String(chunk)); resolve(JSON.parse(chunks.join(''))) }, on() {} },
+    )
+  })
+  const first = await call()
+  assert.equal(first.ok, true, 'the import must succeed: ' + JSON.stringify(first))
+  assert.ok(first.imported.length >= 2, 'both profile providers must be imported: ' + JSON.stringify(first.imported))
+  const second = await call()
+  assert.equal(second.ok, true)
+  assert.equal(second.imported.length, 0, 'a second import must not duplicate: ' + JSON.stringify(second))
+  assert.ok(second.skipped.length >= 2, 'the second run must report the skips')
+})

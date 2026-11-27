@@ -2799,6 +2799,44 @@ async function syncProviderRow(action) {
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
+    path: ROUTE + '/import',
+    handler: async (request, response) => {
+      if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
+      const writeReason = guardRequest(request, { write: true })
+      if (writeReason !== null) { rejectGuard(response, writeReason); return }
+      return withWriteLock(async () => {
+        let candidates = []
+        try { candidates = discoverKeysFromConfig(ctx.get('configEditor')) } catch (error) {
+          json(response, { ok: false, reason: 'discovery-failed: ' + String(error && error.message || error).slice(0, 120) })
+          return
+        }
+        const existing = new Set(currentKeys().map((key) => key.id))
+        const existingRefs = new Set(currentKeys().map((key) => key.credential))
+        const imported = []
+        const skipped = []
+        for (const candidate of candidates) {
+          if (existing.has(candidate.id) || existingRefs.has(candidate.credential)) { skipped.push(candidate.id); continue }
+          imported.push(candidate)
+        }
+        if (imported.length === 0) {
+          json(response, { ok: true, imported: [], skipped, keys: currentKeys() })
+          return
+        }
+        const saved = await persistKeys((base) => base.concat(imported.map((key) => ({
+          id: key.id,
+          label: key.label,
+          credential: key.credential,
+        }))))
+        if (!saved.ok) { json(response, { ok: false, reason: 'persist-failed: ' + (saved.reason || 'unknown') }); return }
+        pool.configure(saved.next ?? currentKeys())
+        note({ kind: 'keys-imported', count: imported.length, skipped: skipped.length })
+        json(response, { ok: true, imported: imported.map((key) => key.id), skipped, keys: currentKeys() })
+      })
+    },
+  }), 'dsh-ustc-provider-manager: import route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
     path: ROUTE + '/v1/chat/completions',
     handler: async (request, response) => {
       if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
