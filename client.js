@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.3';
+    const VERSION = '0.6.4';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -441,9 +441,10 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
           h('label', { htmlFor: NS + '-label', style: { display: 'none' } }, '名称'),
           h('input', {
             id: NS + '-label',
-            'aria-label': '名称，如 wmw',
-            style: STYLE.input,
-            placeholder: '名称，如 wmw（最多 64 字符）',
+            'aria-label': '名称，如 wmw（最多 64 字符）',
+            title: '最多 64 字符',
+            style: Object.assign({}, STYLE.input, { flex: '1 1 200px', minWidth: 180 }),
+            placeholder: '名称，如 wmw',
             maxLength: 64,
             value: label,
             onChange: (event) => setLabel(event.target.value),
