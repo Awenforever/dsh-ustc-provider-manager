@@ -1741,3 +1741,65 @@ dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
 **演练结论**：脚本可正向、反向切换默认模型；`model` 行始终保留；每次写入前产生备份；切换后实例不重启即生效且请求正常。
 
 **守卫行为也已验证**：pilot 未声明 `ustc-wjh` 时 `-Provider ustc-wjh` 正确 exit 6（第 34 轮那个「只认表首 provider」的高危不复发）。
+
+### 产品形态变更（用户 2026-11-27 指令）
+
+用户要求把号池做成**普通 provider**，而不是隐性路由：
+
+1. `ustc-lb` 作为一条普通 provider 出现在**模型配置页**，聊天里能像切换任何模型一样切到它；
+2. 设置页保留一个独立的「USTC 号池配置」页面，用来管各把 ustc-key；
+3. 该页提供**一键导入**：把 provider 配置里已存在的 ustc key 导入号池；
+4. 每把 key 的 `max_tokens`、`effort`（推理强度）要**按原生方式**处理。
+
+#### 现状与新形态的差距
+
+- 现状：插件注册 adapter `ustc-lb`，并为**每把 key** 写一条 provider 行 `ustc-<id>`。因此模型配置页里看到的是 N 条，而不是 1 条；`ustc-lb` 本身故意不落行（`RESERVED_PROVIDER_IDS` 含 `lb`/`llm`，避免与 pi-ai 的路由冲突导致 `DUPLICATE_ADAPTER`）。
+- 新形态需要一个 `ustc-lb` 行。按宿主契约（`dsh-llm-pi-ai` 的 `Config.providers` 是 `{id: profile}`，profile 含 `apiKeyEnv/displayName/api/baseURL/models/reasoning/thinkingBudgets/modelOverrides/defaultMaxTokens/...`），**同一路由 id 不能既由 pi-ai 提供又由本插件 `registerAdapter`**。
+
+#### 可行的落地路径（待用户择一）
+
+**A. 本地代理端点**：插件在自身 webServer 上开一个 OpenAI 兼容端点，写一条 `providers.ustc-lb`（`baseURL` 指向 `http://127.0.0.1:<port>/...`）。pi-ai 负责协议、`max_tokens`、`effort`、流式、重试等**原生行为**；请求到达后由插件做选 key、重试、熔断、额度墙。
+- 优点：真正「一个 provider」，参数全部走原生路径，配置页与聊天里与其它 provider 完全一致。
+- 代价：需要实现 OpenAI 兼容转发（含 SSE 透传、错误映射），并处理本地端点的鉴权（不能变成同机任意进程可用的跳板）。
+
+**B. 保留 per-key provider 行**：现状即可用（每把 key 一条 provider，都能在模型配置页与聊天里选）。
+- 优点：零改动。缺点：与用户要的「一个号池 provider」不符，且切换时需要自己在 N 条里挑。
+
+**C. 混合**：保留 per-key 行（便于额度卡按凭据轮询），同时用 A 的方式提供 `ustc-lb` 单入口。
+
+#### 参数（max_tokens / effort）说明
+
+`max_tokens` 与推理强度是**请求级**参数，由调用方（DSH/pi-ai）在每次请求里给出，不属于 key。
+因此正确做法是「原样透传给上游」，而不是在 key 上配置——除非用户指的是「每把 key 支持的模型/上限不同」，那属于 `models` 与 `modelOverrides` 的范畴。此点需与用户确认后再定 schema。
+
+### 与用户对齐：号池 provider 的**唯一**目标形态（2026-11-27 13:26 确认）
+
+用户原话：「在【设置-模型】中，有一个 provider 叫做 `ustc-lb`，然后这个 `ustc-lb` 在【设置-USTC号池】中可以做细节配置。
+不是说弄两个 provider，而是说就一个 `ustc-lb` provider。」
+
+据此确定：
+- **只有一个** `ustc-lb`，出现在「设置-模型」的 provider 列表里，聊天里可像任何模型一样选中；
+- 它的细节（有哪些 key、权重、并发、停用等）在「设置-USTC号池」独立页面配置；
+- **不再出现 `ustc-<keyid>` 这类 per-key provider 行**（那正是用户不要的「两个 provider」）。
+
+实现约束（已核实宿主契约）：`dsh-llm-pi-ai` 的 `Config.providers` 是「一个 id 一个提供者」，
+同一个 `ustc-lb` 不能既由本插件 `registerAdapter` 提供、又写进 providers 让 pi-ai 提供。
+因此采纳**本地兼容端点**方案：
+
+1. 插件在自身 webServer 上暴露 OpenAI 兼容端点（`/plugins/dsh-ustc-provider-manager/v1`）；
+2. 写一条 `providers['ustc-lb']`（`baseURL` → 该端点，`apiKeyEnv` → 插件自管本地令牌，`models` 由号池配置生成）；
+3. 插件不再调用 `registerAdapter` 提供该路由，per-key 行一并停写；
+4. 选 key、重试、熔断、额度墙、并发与排队，全部在端点内部完成；
+5. 协议层（`max_tokens`、推理强度、流式、工具调用）由 pi-ai 原生处理，插件只做透明转发。
+
+### 迁移影响
+
+| 组件 | 影响 |
+|---|---|
+| 额度卡 | 不再从 provider 行发现 key，改从号池 `/keys` 读取（该通道已存在，且已有契约测试） |
+| 卸载清理 | 只需处理一条 `ustc-lb` 行 |
+| 现有用户的 `ustc-<id>` 行 | 需要在升级时一次性移除 |
+| 插件测试 | `registerAdapter` 相关用例需改为端点用例 |
+
+工作量：端点（SSE 透传 + 错误映射 + 本地令牌）、provider 行改写、迁移、测试改造。
+这是一次形态重构，不是补丁；按轮次推进，先做端点和行改写，再改额度卡与迁移。

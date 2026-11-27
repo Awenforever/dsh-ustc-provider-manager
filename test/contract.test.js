@@ -103,3 +103,49 @@ test('the request envelope carries a stable session identity', async () => {
   assert.notEqual(pool.sticky.get('conversation-a'), undefined)
   ctx.disposeAll()
 })
+
+test('the edge passes request parameters through untouched', async () => {
+  // max_tokens and reasoning effort belong to the caller. The pool must forward them,
+  // not reinterpret them per key, or a caller asking for a short answer gets a long one.
+  const { requestFromBody } = await import('../endpoint.js')
+  const parsed = requestFromBody({
+    model: 'deepseek-flash',
+    max_tokens: 256,
+    reasoning_effort: 'high',
+    temperature: 0.2,
+    top_p: 0.9,
+    tools: [{ type: 'function', function: { name: 'f' } }],
+    tool_choice: 'auto',
+    messages: [{ role: 'user', content: 'hi' }],
+  })
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.options.maxTokens, 256)
+  assert.equal(parsed.options.reasoningEffort, 'high')
+  assert.equal(parsed.options.temperature, 0.2)
+  assert.equal(parsed.options.topP, 0.9)
+  assert.ok(Array.isArray(parsed.options.tools))
+  assert.equal(parsed.options.toolChoice, 'auto')
+})
+
+test('the edge rejects a body it cannot serve', async () => {
+  const { requestFromBody } = await import('../endpoint.js')
+  assert.equal(requestFromBody(null).ok, false)
+  assert.equal(requestFromBody({ messages: [] }).ok, false)
+  assert.equal(requestFromBody({ model: 'm' }).reason, 'messages-required')
+  assert.equal(requestFromBody({ messages: [{ role: 'user', content: 'x' }] }).reason, 'model-required')
+})
+
+test('the edge writes OpenAI-shaped chunks', async () => {
+  const { chunksFromInternal, finalChunk, sseFrame, SSE_DONE } = await import('../endpoint.js')
+  const text = chunksFromInternal({ type: 'text-delta', text: 'ok' }, 'id1', 'm1')
+  assert.equal(text.length, 1)
+  assert.equal(text[0].object, 'chat.completion.chunk')
+  assert.equal(text[0].choices[0].delta.content, 'ok')
+  assert.equal(text[0].choices[0].finish_reason, null)
+  assert.equal(chunksFromInternal({ type: 'usage', total: 1 }, 'id1', 'm1').length, 0)
+  const last = finalChunk('id1', 'm1', 'stop')
+  assert.equal(last.choices[0].finish_reason, 'stop')
+  assert.equal(last.choices[0].delta.content, undefined)
+  assert.ok(sseFrame(last).startsWith('data: {'))
+  assert.equal(SSE_DONE, 'data: [DONE]\n\n')
+})

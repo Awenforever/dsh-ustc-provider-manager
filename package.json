@@ -1,6 +1,6 @@
 {
   "name": "dsh-ustc-provider-manager",
-  "version": "0.4.124",
+  "version": "0.5.0",
   "private": false,
   "type": "module",
   "description": "USTC key pool: one model provider fronting N API keys with concurrency-aware load balancing.",
@@ -30,7 +30,8 @@
     "LICENSE",
     "scripts/rollback-default-model.ps1",
     "version.js",
-    "scripts/cleanup-uninstall.ps1"
+    "scripts/cleanup-uninstall.ps1",
+    "endpoint.js"
   ],
   "keywords": [
     "dsh-plugin",
