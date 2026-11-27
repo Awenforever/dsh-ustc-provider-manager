@@ -125,6 +125,15 @@ if (packed !== null) {
     }
   }
 }
+// Every shipped script must be named in the README: an undocumented script is one a user
+// cannot find when they need it, which is exactly what happened to the cleanup script.
+if (packed !== null) {
+  for (const file of packed.files.map((entry) => entry.path)) {
+    if (!file.startsWith('scripts/')) continue
+    if (!readme.includes(file)) fail('the archive ships ' + file + ' but the README never names it')
+  }
+}
+
 if (failures.length > 0) {
   console.error('preflight failed (' + failures.length + '):')
   for (const line of failures) console.error('  - ' + line)

@@ -36,7 +36,8 @@ If `dsh` is not on your PATH, call the CLI inside the app installation:
 
 Build the tarball yourself with `npm pack` in this directory; the archive contains
 `index.js`, `pool.js`, `upstream.js`, `client.js`, `version.js`,
-`cordis.patch.yml`, `README.md`, `LICENSE`, `docs-*.md` and `scripts/rollback-default-model.ps1` — no tests.
+`cordis.patch.yml`, `package.json`, `README.md`, `LICENSE`, `docs-*.md`, `scripts/rollback-default-model.ps1`
+and `scripts/cleanup-uninstall.ps1` — no tests.
 After installing, open **Settings → USTC 号池**: the header shows the running version, which
 must match the tarball you installed.
 

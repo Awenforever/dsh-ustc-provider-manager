@@ -1663,3 +1663,27 @@ Remove-Item -LiteralPath $home -Recurse -Force -ErrorAction SilentlyContinue
 号池单测 167 → **168**。
 
 **第四十一轮判定：0 个高危 -> 连续无高危 2/3**
+
+### 第四十二轮 audit42b-docs（0 高危）v0.4.124 —— **停止条件达成 3/3**
+
+审计在临时 DSH_HOME 里照 README 走完整条链：`npm pack`（13 文件/80KB，名单逐项命中）→ `plugin add` exit 0 →
+回滚（DryRun/实跑 exit 0、留 `.bak`、省略 `-Profile` exit 2、未声明 exit 6 且文件 hash 不变）→
+按顺序卸载 exit 0 → 「先复制 cleanup 再卸载」确实可执行（10431 B 副本，remove 后仍可独立运行）→
+cleanup `-DryRun` 零写、实跑删 provider 行与 key 列表、凭据默认不动、`-DeleteUnusedCredentials` 只删无引用 `USTC_POOL_*`。
+
+| 发现 | 严重度 | 裁决 |
+|---|---|---|
+| README 的「archive contains」名单漏了 `scripts/cleanup-uninstall.ps1` 与 `package.json`，而 L167 又依赖前者 | 低 | 修：名单补全；preflight 增加反向检查「包内每个 `scripts/*` 都必须在 README 里被提到」 |
+| 手写 patch 若把 key 写成 `apiKeyEnv: USTC_POOL_*`（插件实际写 `credential:`），cleanup 报「manual cleanup needed」并 exit 4，尽管已清理干净 | 低 | 记录（非真实形态） |
+
+**第三十九至四十二轮连续 0 高危 -> 停止条件 3/3 达成。**
+
+## 停止条件台账
+
+| 轮次 | 高危 | 连续计数 |
+|---|---|---|
+| … | | |
+| 39 | 1（CI 不执行发布门） | 0/3 |
+| 40 | 0 | 1/3 |
+| 41 | 0 | 2/3 |
+| 42 | 0 | **3/3 达标** |
