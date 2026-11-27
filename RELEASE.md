@@ -83,3 +83,14 @@ boot of this line, so Settings - Models shows exactly one pool provider.
 
 Known limits: the endpoint token lives in the shared credential file (plaintext, like every
 other credential DSH stores). `edgeMode: false` keeps the old adapter path for one release.
+
+## 0.6.19 artifacts (built 2026-11-28)
+
+| Artifact | Bytes | SHA-256 | Tag |
+|---|---|---|---|
+| `dsh-ustc-provider-manager-0.6.19.tgz` | 87774 | `3579B4808859338C96273F4FF00F5A1E4EEFD33C063B25E3F3329913D2825C78` | `v0.6.19` |
+
+Local tag only: this repository still has no git remote, so nothing was pushed.
+
+Verify with `Get-FileHash -Algorithm SHA256` before installing. The package is 14 files /
+297928 bytes unpacked; `node scripts/preflight-release.mjs` exits 0 on the tagged commit.
