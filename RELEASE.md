@@ -66,3 +66,20 @@ Rollback drill: done. `-Provider pilot-direct` switched the default and kept the
 backup was written, the instance stayed healthy (`selftest 1/1`), and `-Provider ustc-lb -Force` switched it back
 (`selftest 2/2`). Still open: the desktop-window visual check, and switching the *desktop* default model (needs
 operator approval).
+
+## 0.6.x release candidate
+
+The product shape changed in this line: the pool is now **one normal provider** (`ustc-lb`) that
+appears in Settings - Models like any other, with its keys managed on a separate
+Settings - USTC 号池 page. pi-ai owns the route and speaks OpenAI to an endpoint inside the
+plugin, which picks the key.
+
+What a user does: install, open Settings - Models, pick `ustc-lb`, add keys on the pool page
+(or press 从 provider 导入 to adopt keys the profile already declares). No manual token setup:
+the endpoint token mints itself and is stored in the credential store.
+
+Migration: per-key provider rows (`ustc-<id>`) written by 0.4.x/0.5.x are withdrawn on first
+boot of this line, so Settings - Models shows exactly one pool provider.
+
+Known limits: the endpoint token lives in the shared credential file (plaintext, like every
+other credential DSH stores). `edgeMode: false` keeps the old adapter path for one release.
