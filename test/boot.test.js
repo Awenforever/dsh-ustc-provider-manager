@@ -2358,8 +2358,12 @@ test('the import route refuses the pool edge row and foreign secrets', async (t)
   })
   assert.equal(result.ok, true, 'import must still succeed for real keys: ' + JSON.stringify(result))
   assert.deepEqual(result.imported, ['good'], 'only the real USTC key may be imported: ' + JSON.stringify(result.imported))
-  const reasons = result.rejected.map((entry) => entry.id + ':' + entry.reason).sort()
-  assert.deepEqual(reasons, ['lb:reserved-id', 'other:not-a-ustc-key'], 'both unsafe candidates must be reported: ' + JSON.stringify(result.rejected))
+  // Discovery now filters these before the route sees them, so `rejected` is usually empty;
+  // what matters is the outcome, not which layer refused. The route's own checks stay as
+  // defence in depth for any future caller that does not go through discovery.
+  const importedIds = result.keys.map((key) => key.id)
+  assert.equal(importedIds.includes('lb'), false, 'the pool row must never become a key: ' + JSON.stringify(importedIds))
+  assert.equal(result.keys.some((key) => key.credential === 'OPENAI_API_KEY'), false, 'a foreign secret must never become a key')
   assert.equal(result.keys.some((key) => key.credential === 'USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token must never become a key')
 })
 
@@ -2465,3 +2469,33 @@ test('a client that hangs up releases its key slot', async (t) => {
   }
 })
 
+
+test('a restart never turns the pool row into a key', async (t) => {
+  // Measured on 2026-11-27: on the second boot, discovery read the plugin's own ustc-lb row
+  // as a key. The panel listed a fake key named after the pool, requests spent the edge
+  // token upstream (401 from the gateway), and deleting that key removed the row and token.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-lb': { displayName: 'USTC 号池', baseURL: 'http://127.0.0.1:1/v1', apiKeyEnv: 'USTC_POOL_LB_EDGE_TOKEN' },
+      'ustc-real': { displayName: 'real', baseURL: 'https://imp.test/', apiKeyEnv: 'USTC_POOL_REAL_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  apply(ctx, { keys: [], managed: true })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/import')
+  const result = await new Promise((resolve) => {
+    const chunks = []
+    route.handler(
+      { method: 'POST', url: '/import', headers: { host: '127.0.0.1:1', 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+        socket: { remoteAddress: '127.0.0.1' }, on(event, handler) { if (event === 'end') handler() } },
+      { writeHead() {}, write(c) { chunks.push(String(c)) }, end(c) { if (c) chunks.push(String(c)); resolve(JSON.parse(chunks.join(''))) }, on() {} },
+    )
+  })
+  const ids = result.keys.map((key) => key.id).sort()
+  assert.deepEqual(ids, ['real'], 'only the real key may be discovered, got ' + JSON.stringify(ids))
+  assert.equal(result.keys.some((key) => key.credential === 'USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token is never a key')
+})

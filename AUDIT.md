@@ -2184,3 +2184,43 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 
 已删除该读取，并把注释改成描述**代码真正保证的事**，同时写明这个检查是何时被替换的。
 号池单测 185（无新增，回归通过）。
+
+### 第四十八轮 audit48-userjourney（2 高危，已修）v0.6.13
+
+这轮走的是**用户真实操作路径**，两个高危都发生在「重启」这条最常见的路径上：
+
+#### 高危 1：重启后插件把自己的 `ustc-lb` 行当成 Key
+
+首次启动 pool=0 时端点返回清晰提示（正确）。但**普通重启**时发现阶段把 `ustc-lb` 读成 key `lb`（凭据=边缘令牌）：
+面板列出一把叫「USTC 号池」的假 Key，聊天请求把边缘令牌当 API Key 发到上游，返回
+`LiteLLM Virtual Key expected. Received=edge****1ed2`。
+
+根因：`discoverKeysFromConfig` 只按 `/^ustc-/` 过滤，没有排除保留 id，也没有校验 ref 形态（`/import` 有，发现路径没有）。
+
+#### 高危 2：这个假 Key 可被删除，删除会毁掉 provider 行
+
+`DELETE /key?id=lb` 返回 `ok:true`，实际 unset 了 `USTC_POOL_LB_EDGE_TOKEN` 并撤掉 `ustc-lb` 行（实测 `refs:{}`），
+设置-模型里号池直接消失。
+
+修复（同一个根因）：发现阶段排除 `providerId === PROVIDER`、排除 `ref === EDGE_TOKEN_REF`、并要求 ref 通过 `USTC_KEY_REF`。
+
+#### 同时修：迁移静默失败
+
+`withdrawKeyRows` 只遍历**当前配置的 key**，而升级后遗留的 per-key 行可能不在列表里 → 旧行从未撤回，
+设置-模型仍显示 3 条。改为遍历**profile 实际声明的行**（`discoverKeysFromConfig`），并在撤回后**回读校验**，
+失败记 `legacy-row-remove-failed`、仍有残留记 `legacy-rows-remain`。
+
+#### 过程中修的两个作用域错误
+
+`EDGE_TOKEN_REF` 与 `USTC_KEY_REF` 原本定义在 `apply()` 内，而 `discoverKeysFromConfig` 在模块作用域 →
+运行时 `ReferenceError`（`node --check` 只查语法，不查作用域，照样通过）。均已提到模块作用域。
+
+#### 审计确认无问题（值得一提）
+
+- 错 Key（格式对、上游 401）：**不会把整池熔断**，逐 key 冷却 600s，`fuse stage=pass failures=1`；
+- 双会话：分到不同 key、各约 660ms 无排队，后续请求保持粘性（stickySize 2→4）；
+- 删在用 Key：进行中的 6s 慢流仍完整完成，新请求改落其它 key。
+
+新增用例「重启永不把池行当 Key」。号池单测 185 → **186**。
+
+**第四十八轮判定：2 个高危 -> 连续无高危归零（0/3）**

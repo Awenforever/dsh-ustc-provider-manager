@@ -121,6 +121,11 @@ function rowConfig(row) {
  * installation upgrades with zero manual configuration. Explicit config wins.
  */
 const POOL_REF_PREFIX = 'USTC_POOL_'
+/** The credential ref holding the edge token. Not a key: discovery must never adopt it. */
+const EDGE_TOKEN_REF = POOL_REF_PREFIX + 'LB_EDGE_TOKEN'
+
+/** A credential ref that names a USTC key, legacy (USTC_API_KEY, USTC1_API_KEY) or pooled. */
+const USTC_KEY_REF = /^USTC(\d*_API_KEY|\d*(?:_POOL)?_[A-Za-z0-9_]*_API_KEY)$/
 
 /** NFC, no control/format characters, bounded: a label is identity, not free text. */
 function normalizeLabel(raw) {
@@ -185,7 +190,13 @@ function discoverKeysFromConfig(editor) {
       if (!/^ustc-/.test(providerId)) continue
       const value = definition && typeof definition === 'object' ? definition : {}
       const ref = typeof value.apiKeyEnv === 'string' ? value.apiKeyEnv.trim() : ''
-      if (ref === '' || seen.has(providerId) || seen.has('ref:' + ref)) continue
+      // 'ustc-lb' is this plugin's own provider row; its credential is the edge token, not
+      // a key. Discovering it on the second boot created a fake key that could be deleted,
+      // which withdrew the row and the token with it.
+      if (providerId === PROVIDER) continue
+      if (ref === '' || ref === EDGE_TOKEN_REF) continue
+      if (!USTC_KEY_REF.test(ref)) continue
+      if (seen.has(providerId) || seen.has('ref:' + ref)) continue
       seen.add(providerId)
       seen.add('ref:' + ref)
       found.push({
@@ -1561,7 +1572,6 @@ function desiredProviderRow(existing, action) {
     }),
   }
 }
-const EDGE_TOKEN_REF = POOL_REF_PREFIX + 'LB_EDGE_TOKEN'
 
 /**
  * A credential ref that names a USTC key, in either the legacy shape this plugin adopted
@@ -1571,7 +1581,6 @@ const EDGE_TOKEN_REF = POOL_REF_PREFIX + 'LB_EDGE_TOKEN'
  * The edge token ref (`USTC_POOL_LB_EDGE_TOKEN`) deliberately does not match: importing it
  * would make the endpoint token deletable as if it were a key.
  */
-const USTC_KEY_REF = /^USTC(\d*_API_KEY|\d*(?:_POOL)?_[A-Za-z0-9_]*_API_KEY)$/
 
 /** A fresh edge token. Long enough that guessing is not a shortcut. */
 function mintEdgeToken() {
@@ -1593,11 +1602,21 @@ function mintEdgeToken() {
  * user N extra providers that no longer route through the pool.
  */
 async function withdrawKeyRows(shouldStop) {
-  if (currentKeys().length === 0) return
-  for (const key of currentKeys()) {
+  // Withdraw what the profile actually declares, not what the pool is configured with: an
+  // upgraded profile can carry rows for keys that are no longer in the list, and those are
+  // exactly the rows the user sees as extra providers.
+  let rows = []
+  try { rows = discoverKeysFromConfig(ctx.get('configEditor')) } catch { return }
+  if (rows.length === 0) return
+  for (const row of rows) {
     if (shouldStop !== null && shouldStop() === true) return
-    await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential, remove: true }).catch(() => null)
+    const result = await syncProviderRow({ id: row.id, label: row.label ?? row.id, ref: row.credential, remove: true }).catch((error) => ({ ok: false, reason: String(error && error.message || error) }))
+    if (result && result.ok === false) note({ kind: 'legacy-row-remove-failed', id: row.id, reason: result.reason })
   }
+  // Read back: a silent failure here leaves the user with extra providers in Settings.
+  let left = []
+  try { left = discoverKeysFromConfig(ctx.get('configEditor')) } catch { left = [] }
+  if (left.length > 0) note({ kind: 'legacy-rows-remain', count: left.length, ids: left.map((row) => row.id).join(',') })
 }
 
 /**
