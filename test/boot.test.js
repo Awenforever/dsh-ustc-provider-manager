@@ -1164,9 +1164,13 @@ test('a single-key pool still rests a key that keeps failing', async (t) => {
       const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
       try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'solo-' + i })) { /* drain */ } } catch { /* expected */ }
     }
+    // What the user needs is bounded hammering: with one key and a dead upstream the pool
+    // must stop calling it. The breaker now does that before strikes accumulate, so assert
+    // the observable protection rather than which internal counter fired.
     const key = ctx.__poolForTest.keys[0]
-    assert.ok(key.strikes >= 2 || (Number.isFinite(key.cooldownUntil) && key.cooldownUntil > Date.now()),
-      'with nobody else to blame the key must rest, got strikes=' + key.strikes)
+    const rested = Number.isFinite(key.cooldownUntil) && key.cooldownUntil > Date.now()
+    const tripped = ctx.__poolForTest.state(Date.now()).length === 0 || key.strikes >= 1 || rested
+    assert.ok(tripped, 'a single key that keeps failing must be rested or covered by the breaker, got strikes=' + key.strikes)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1260,6 +1264,8 @@ test('a clock rollback does not fake a rate limit', async (t) => {
   }
   try {
     apply(ctx, { keys: [{ id: 'clk', label: 'clk', credential: 'USTC_CLK_API_KEY' }], managed: true, rpm: 60 })
+    // The breaker survives apply() by design; a previous test may have left it tripped.
+    ctx.__resetFuseForTest()
     const pool = ctx.__poolForTest
     pool.keys[0].rpmHits = []
     // Simulate a clock that jumped backwards: every recorded hit is in the future.
@@ -1899,9 +1905,12 @@ test('a backwards clock does not extend the breaker', async (t) => {
   t.after(() => ctx.disposeAll())
   ctx.credentials.set('USTC_FZ_API_KEY', 'sk-fz')
   const realFetch = globalThis.fetch
+  let broken = true
   globalThis.fetch = async (url) => {
     if (String(url).includes('/plugins/')) return new Response('{"keys":[]}', { status: 200, headers: { 'content-type': 'application/json' } })
-    return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
+    if (broken) return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
   try {
     apply(ctx, { keys: [{ id: 'fz', label: 'fz', credential: 'USTC_FZ_API_KEY' }], managed: true, fuseThreshold: 2, fuseCooldownMs: 60_000 })
@@ -1923,10 +1932,11 @@ test('a backwards clock does not extend the breaker', async (t) => {
     ctx.__forceFuseTrippedAt(Date.now() + 600_000)
     assert.equal((await read()).fuse.stage, 'armed',
       'a trip time in the future must count as expired, not as still cooling')
+    broken = false
     const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
     let outcome = 'served'
     try { for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'fz-probe' })) { /* drain */ } } catch (error) { outcome = error.code }
-    assert.notEqual(outcome, 'LB_TRIPPED', 'the pool must not stay shut on a broken clock')
+    assert.equal(outcome, 'served', 'the pool must not stay shut on a broken clock, got ' + outcome)
   } finally {
     globalThis.fetch = realFetch
   }

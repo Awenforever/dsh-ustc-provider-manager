@@ -954,6 +954,10 @@ export function apply(ctx, config = {}) {
         if (willRetrySameKey) {
           transientRetries.set(key.id, (transientRetries.get(key.id) ?? 0) + 1)
           tried.delete(key.id)
+          // Each real attempt that failed reached the upstream, so it must count toward the
+          // breaker. Counting only once per request would let a retrying request hammer a
+          // broken upstream three times for one failure and delay the trip by 3x.
+          recordFailure(code)
         }
       } finally {
         pool.release(key.id)
