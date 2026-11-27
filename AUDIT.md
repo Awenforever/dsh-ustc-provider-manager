@@ -1827,3 +1827,25 @@ dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
 4. 「设置-USTC号池」页增加「从现有 provider 一键导入 ustc key」。
 
 `edgeToken` 目前需手动配置；落地上线前会在设置页自动生成并写入 provider 行的 `apiKeyEnv`。
+
+### 0.5.1：edge 模式（单条 `ustc-lb` provider 行）落地，默认关闭
+
+`config.edgeMode: true` 时：
+
+1. **不注册 adapter** —— `ustc-lb` 路由交给 pi-ai，避免同一路由两个提供者；
+2. 写**唯一一条** `providers['ustc-lb']`：`baseURL` = `webServer.getOrigin() + /plugins/dsh-ustc-provider-manager/v1`，`apiKeyEnv` = `USTC_POOL_LB_EDGE_TOKEN`，`models` = CATALOG；
+3. 令牌值写入凭据库（pi-ai 从 `apiKeyEnv` 解析后作为 `Bearer` 发回，edge 校验它）；
+4. **迁移**：逐把 key 撤回旧的 `ustc-<id>` 行；
+5. fast-path 与 slow-path 两个 settle 分支都走同一逻辑。
+
+单测 173 → **174**（新增「edge 模式只写一行并撤回 per-key 行」）。
+
+#### 本轮修掉的两个自身错误
+
+- `edgeMode` 声明在注册代码之后 → TDZ `Cannot access before initialization`，导致 42 个用例并发报错。声明前移到 `apply` 开头。
+- `syncEdgeRow` 调用了在 `apply` 后段才初始化的 `credentialsApi()`、以及不存在的 `POOL_DISPLAY_NAME`。改为直接 `ctx.get('credentials')`、`PROVIDER_NAME`。
+
+#### 为什么默认仍关闭
+
+现有 174 条用例全部围绕 adapter 路径；一旦默认开启，需要同步改造额度卡（改从 `/keys` 取 key）与设置页（生成令牌、一键导入）。
+在这两件完成前默认开启，会让「装完即可用」这条路径依赖手工配置 `edgeToken`。

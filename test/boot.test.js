@@ -2155,3 +2155,39 @@ test('the edge rejects a wrong token', async (t) => {
   )
   assert.equal(status, 401, 'a wrong edge token must be refused')
 })
+
+test('edge mode writes exactly one provider row and withdraws the per-key rows', async (t) => {
+  // The product shape: one provider named ustc-lb in Settings - Models, with the keys
+  // managed on their own page. The old per-key rows must disappear on migration.
+  const { apply } = await import('../index.js')
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-k1': { displayName: 'k1', baseURL: 'https://edge.test/', apiKeyEnv: 'USTC_POOL_K1_API_KEY' },
+      'ustc-k2': { displayName: 'k2', baseURL: 'https://edge.test/', apiKeyEnv: 'USTC_POOL_K2_API_KEY' },
+    } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_POOL_K1_API_KEY', 'sk-1')
+  ctx.credentials.set('USTC_POOL_K2_API_KEY', 'sk-2')
+  apply(ctx, {
+    keys: [
+      { id: 'k1', label: 'k1', credential: 'USTC_POOL_K1_API_KEY' },
+      { id: 'k2', label: 'k2', credential: 'USTC_POOL_K2_API_KEY' },
+    ],
+    managed: true,
+    edgeMode: true,
+    edgeToken: 'edge-token-0123456789',
+  })
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  const providers = (piAi.entry.options.config && piAi.entry.options.config.providers) || piAi.override.providers || {}
+  assert.ok(providers['ustc-lb'], 'the single ustc-lb row must exist: ' + JSON.stringify(Object.keys(providers)))
+  assert.equal(providers['ustc-lb'].apiKeyEnv, 'USTC_POOL_LB_EDGE_TOKEN', 'the row must carry the edge token ref')
+  assert.ok(String(providers['ustc-lb'].baseURL).includes('/v1'), 'the row must point at the edge: ' + providers['ustc-lb'].baseURL)
+  assert.ok(Array.isArray(providers['ustc-lb'].models) && providers['ustc-lb'].models.length > 0, 'the row must advertise models')
+  assert.equal(providers['ustc-k1'], undefined, 'a per-key row must be withdrawn')
+  assert.equal(providers['ustc-k2'], undefined, 'a per-key row must be withdrawn')
+  assert.equal(ctx.adapters.has('ustc-lb'), false, 'edge mode must not register an adapter for the same route')
+  const token = await ctx.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
+  assert.equal(token && token.value, 'edge-token-0123456789', 'the edge token must be stored for pi-ai to send')
+})

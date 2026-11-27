@@ -200,6 +200,13 @@ function newFuseState() {
 const sharedPools = new Map() // baseURL -> { pool, fuse }
 
 export function apply(ctx, config = {}) {
+  // Edge mode makes `ustc-lb` a normal provider row that pi-ai talks to over OpenAI; the
+  // adapter path stays the default until the settings page can mint the token itself.
+  const edgeMode = config.edgeMode === true
+  const edgeToken = typeof config.edgeToken === 'string' && config.edgeToken.length >= 16
+    ? config.edgeToken
+    : null
+
   const configuredKeys = Array.isArray(config.keys) ? config.keys : []
   const managed = config.managed === true
   // Discovery needs configEditor, which is published after plugin apply on a real cold
@@ -963,6 +970,31 @@ export function apply(ctx, config = {}) {
     return candidates
   }
 
+  /**
+   * Base URL pi-ai should use for the `ustc-lb` row.
+   *
+   * The host binds one address only, so 127.0.0.1 is not always listening. getOrigin()
+   * knows the real bind (TLS, IPv6 brackets, LAN), and the edge is same-process, so use it.
+   */
+  function edgeBaseURL() {
+    const web = ctx.get('webServer')
+    if (!web) return null
+    const port = web.port ?? web.listenPort ?? web.server?.address?.()?.port
+    if (!Number.isFinite(port)) return null
+    let origin = null
+    if (typeof web.getOrigin === 'function') {
+      try {
+        const value = web.getOrigin()
+        if (typeof value === 'string' && value !== '') origin = value.replace(/\/$/, '')
+      } catch { /* fall through to loopback */ }
+    }
+    if (origin === null) {
+      const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
+      origin = protocol + '://127.0.0.1:' + port
+    }
+    return origin + ROUTE + '/v1'
+  }
+
   async function refreshBudgets() {
     if (budgetFetchInFlight) return { skipped: 'in-flight' }
     const web = ctx.get('webServer')
@@ -1430,12 +1462,59 @@ function desiredProviderRow(existing, action) {
     row: Object.assign({}, base, {
       displayName: typeof base.displayName === 'string' && base.displayName !== '' ? base.displayName : action.label,
       api: typeof base.api === 'string' && base.api !== '' ? base.api : 'openai-completions',
-      baseURL: typeof base.baseURL === 'string' && base.baseURL !== '' ? base.baseURL : baseURL,
+      baseURL: typeof action.baseURL === 'string' && action.baseURL !== ''
+        ? action.baseURL
+        : (typeof base.baseURL === 'string' && base.baseURL !== '' ? base.baseURL : baseURL),
       apiKeyEnv: action.ref,
       models,
     }),
   }
 }
+const EDGE_TOKEN_REF = POOL_REF_PREFIX + 'LB_EDGE_TOKEN'
+
+/**
+ * Remove the per-key provider rows the previous shape wrote.
+ *
+ * Edge mode exposes exactly one provider; leaving `ustc-<id>` rows behind would show the
+ * user N extra providers that no longer route through the pool.
+ */
+async function withdrawKeyRows(shouldStop) {
+  if (currentKeys().length === 0) return
+  for (const key of currentKeys()) {
+    if (shouldStop !== null && shouldStop() === true) return
+    await syncProviderRow({ id: key.id, label: key.label ?? key.id, ref: key.credential, remove: true }).catch(() => null)
+  }
+}
+
+/**
+ * One provider row, `ustc-lb`, pointing at this plugin's OpenAI edge.
+ *
+ * pi-ai owns the route (a provider id may have exactly one provider), so it speaks OpenAI
+ * to the edge and the pool picks the key behind it. `apiKeyEnv` names a credential this
+ * plugin writes itself, so another local process cannot spend the pool without it.
+ */
+async function syncEdgeRow({ edgeBaseURL, token }) {
+  const editor = ctx.get('configEditor')
+  const credentials = ctx.get('credentials')
+  if (editor === undefined || credentials === null) return { ok: false, reason: 'no-config-editor' }
+  if (typeof credentials.set === "function") {
+    try { await credentials.set(EDGE_TOKEN_REF, token) } catch { return { ok: false, reason: "credential-write-failed" } }
+  }
+  const action = {
+    id: PROVIDER,
+    ref: EDGE_TOKEN_REF,
+    label: PROVIDER_NAME,
+    baseURL: edgeBaseURL,
+  }
+  return syncProviderRow({
+    id: action.id,
+    label: action.label,
+    ref: action.ref,
+    baseURL: action.baseURL,
+    rowId: PROVIDER,
+  })
+}
+
 async function syncProviderRow(action) {
     const editor = ctx.get('configEditor')
     if (!editor || typeof editor.configuration !== 'function' || typeof editor.edit !== 'function') {
@@ -1452,7 +1531,7 @@ async function syncProviderRow(action) {
     // configuration() returns rows; edit() takes the entry inside one.
     const entry = target && target.entry ? target.entry : null
     if (entry === null) return { ok: false, reason: 'no-pi-ai-entry' }
-    const providerId = 'ustc-' + action.id
+    const providerId = action.rowId !== undefined ? action.rowId : 'ustc-' + action.id
     // Read the effective provider table first: the host rewrites and reconciles the whole
     // profile on every edit, so an unchanged row must never reach edit().
     // entry.options.config is the host-composed value (home applied last); override alone
@@ -1736,8 +1815,10 @@ async function syncProviderRow(action) {
     if (editorNow !== undefined && editorNow !== null && reservedRowsPresent().length === 0) {
       settled = true
       try {
-        registration = ctx.llm.registerAdapter([PROVIDER], adapter)
-        note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
+        if (!edgeMode) {
+          registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+          note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
+        } else note({ kind: 'edge-mode', provider: PROVIDER })
       } catch (error) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
@@ -1747,7 +1828,14 @@ async function syncProviderRow(action) {
     void (async () => {
       // Serial: both need the config editor's file lock, and a 4-8s edit makes a same-tick
       // start fail silently on one side.
-      await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
+      if (edgeMode) {
+        await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
+          note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+        })
+        await withdrawKeyRows(() => cancelled).catch(() => { /* migration is best effort */ })
+      } else {
+        await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
+      }
       if (cancelled) return
       await adoptOrphans(() => cancelled).catch((error) => {
         note({ kind: 'orphans-skipped', reason: String(error && error.message || error).slice(0, 120) })
@@ -1802,12 +1890,12 @@ async function syncProviderRow(action) {
       }
       if (cancelled) return
       try {
-        registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+        if (!edgeMode) registration = ctx.llm.registerAdapter([PROVIDER], adapter)
         if (cancelled) {
           try { registration?.replace?.([]) } catch { /* ignore */ }
           return
         }
-        note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
+        note(edgeMode ? { kind: 'edge-mode', provider: PROVIDER } : { kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
       } catch (error) {
         note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
       }
@@ -2279,9 +2367,6 @@ async function syncProviderRow(action) {
   const adminToken = typeof config.adminToken === 'string' && config.adminToken.length >= 16 ? config.adminToken : null
   // The edge is reachable from this machine only, but any local process could POST to it.
   // pi-ai authenticates with the provider row's apiKeyEnv, so hold a token the plugin owns.
-  const edgeToken = typeof config.edgeToken === 'string' && config.edgeToken.length >= 16
-    ? config.edgeToken
-    : null
   const trustedHosts = new Set(Array.isArray(config.trustedHosts)
     ? config.trustedHosts.map((value) => {
       const text = String(value).trim().toLowerCase()
