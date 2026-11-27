@@ -1803,3 +1803,27 @@ dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
 
 工作量：端点（SSE 透传 + 错误映射 + 本地令牌）、provider 行改写、迁移、测试改造。
 这是一次形态重构，不是补丁；按轮次推进，先做端点和行改写，再改额度卡与迁移。
+
+### 0.5.0：号池的 OpenAI 兼容边界（第一步落地）
+
+用户形态：**设置-模型里只有一条 `ustc-lb`**，细节在「设置-USTC号池」页配置。
+宿主契约要求同一路由只能有一个提供者，因此改为「pi-ai 拥有 `ustc-lb` 路由 → baseURL 指向插件本地端点」。
+
+本轮实现：
+
+| 件 | 内容 |
+|---|---|
+| `endpoint.js` | `requestFromBody`（OpenAI 请求 → 内部选项，`max_tokens`/`reasoning_effort`/`temperature`/`top_p`/`tools`/`tool_choice` **原样透传**）、`chunksFromInternal`、`finalChunk`、`sseFrame`、`SSE_DONE` |
+| `index.js` 路由 | `POST /plugins/dsh-ustc-provider-manager/v1/chat/completions`：同机守卫 → 边界令牌（`config.edgeToken`）→ 解析 → `streamImpl` → OpenAI SSE 透传；客户端断开即停；错误以 SSE 帧返回（pi-ai 已在流式，读不了 500） |
+
+测试：新增 3 条契约用例（参数透传、非法请求、chunk 形状）+ 2 条行为用例（真实流经端点、错误令牌 401）。
+全套 **173/173**。
+
+#### 尚未完成（下一步）
+
+1. 写 `providers['ustc-lb']` 行（`baseURL` 指向端点、`apiKeyEnv` 指向边界令牌）、停写 per-key 行、停用 `registerAdapter`；
+2. 升级迁移：移除旧的 `ustc-<id>` 行；
+3. 额度卡改从号池 `/keys` 取 key（不再依赖 provider 行）；
+4. 「设置-USTC号池」页增加「从现有 provider 一键导入 ustc key」。
+
+`edgeToken` 目前需手动配置；落地上线前会在设置页自动生成并写入 provider 行的 `apiKeyEnv`。

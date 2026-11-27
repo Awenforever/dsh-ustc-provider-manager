@@ -9,6 +9,7 @@
 
 import { KeyPool, eligibility as poolEligibility, recentHits, cooldownRemaining } from './pool.js'
 import { buildBody, postStream, translateChunk, UpstreamError } from './upstream.js'
+import { requestFromBody, chunksFromInternal, finalChunk, sseFrame, SSE_DONE } from './endpoint.js'
 import { VERSION } from './version.js'
 import { networkInterfaces } from 'node:os'
 
@@ -2276,6 +2277,11 @@ async function syncProviderRow(action) {
   // Off-machine administration needs a secret the page cannot guess; absent it, remote
   // callers are refused outright.
   const adminToken = typeof config.adminToken === 'string' && config.adminToken.length >= 16 ? config.adminToken : null
+  // The edge is reachable from this machine only, but any local process could POST to it.
+  // pi-ai authenticates with the provider row's apiKeyEnv, so hold a token the plugin owns.
+  const edgeToken = typeof config.edgeToken === 'string' && config.edgeToken.length >= 16
+    ? config.edgeToken
+    : null
   const trustedHosts = new Set(Array.isArray(config.trustedHosts)
     ? config.trustedHosts.map((value) => {
       const text = String(value).trim().toLowerCase()
@@ -2670,6 +2676,48 @@ async function syncProviderRow(action) {
     },
 
   }), 'dsh-ustc-provider-manager: key route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE + '/v1/chat/completions',
+    handler: async (request, response) => {
+      if (request.method !== 'POST') { response.writeHead(405); response.end(); return }
+      const reason = guardRequest(request, { write: false })
+      if (reason !== null) { rejectGuard(response, reason); return }
+      if (edgeToken !== null) {
+        const auth = typeof request.headers.authorization === 'string' ? request.headers.authorization : ''
+        const presented = auth.startsWith('Bearer ') ? auth.slice(7) : ''
+        if (presented !== edgeToken) { json(response, { error: { message: 'invalid edge token' } }, 401); return }
+      }
+      const body = await readBody(request)
+      if (body === null) { json(response, { error: { message: 'invalid body' } }, 400); return }
+      const parsed = requestFromBody(body)
+      if (parsed.ok !== true) { json(response, { error: { message: parsed.reason } }, 400); return }
+      const id = 'chatcmpl-' + Math.random().toString(36).slice(2, 12)
+      const model = parsed.options.model
+      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive' })
+      let closed = false
+      try { request.on('close', () => { closed = true }) } catch { /* no lifecycle */ }
+      try {
+        for await (const chunk of streamImpl(parsed.options)) {
+          if (closed) break
+          for (const out of chunksFromInternal(chunk, id, model)) response.write(sseFrame(out))
+        }
+        if (!closed) {
+          response.write(sseFrame(finalChunk(id, model, 'stop')))
+          response.write(SSE_DONE)
+        }
+      } catch (error) {
+        if (!closed) {
+          // Errors travel as an SSE frame: pi-ai is already streaming and cannot read a 500.
+          response.write(sseFrame({ error: { message: String(error && error.message || error), type: 'pool_error' } }))
+          response.write(SSE_DONE)
+        }
+      } finally {
+        response.end()
+      }
+    },
+  }), 'dsh-ustc-provider-manager: openai edge')
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

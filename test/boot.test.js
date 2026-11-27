@@ -2094,3 +2094,64 @@ test('requests still succeed when the quota plugin is missing', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('the edge serves an OpenAI stream through the pool', async (t) => {
+  // This is the shape the product needs: one provider (ustc-lb) that pi-ai talks to like any
+  // other, with the pool choosing the key behind it.
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-e1': { displayName: 'e1', baseURL: 'https://edge.test/', apiKeyEnv: 'USTC_E1_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_E1_API_KEY', 'sk-e1')
+  const realFetch = globalThis.fetch
+  let upstreamCalls = 0
+  globalThis.fetch = async () => {
+    upstreamCalls += 1
+    return new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'e1', label: 'e1', credential: 'USTC_E1_API_KEY' }], managed: true, edgeToken: 'edge-token-1234567890' })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+    assert.ok(route, 'the OpenAI edge route must be registered')
+    const payload = JSON.stringify({ model: 'deepseek-flash', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] })
+    const result = await new Promise((resolve) => {
+      const chunks = []
+      route.handler(
+        { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/v1/chat/completions',
+          headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer edge-token-1234567890' },
+          socket: { remoteAddress: '127.0.0.1' },
+          on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+        { writeHead(status) { this.status = status }, write(chunk) { chunks.push(String(chunk)) }, end() { resolve({ status: this.status, body: chunks.join('') }) }, on() {} },
+      )
+    })
+    assert.equal(result.status, 200, 'status=' + result.status + ' body=' + String(result.body).slice(0, 200))
+    assert.ok(result.body.includes('"object":"chat.completion.chunk"'), 'the edge must emit OpenAI chunks: ' + result.body.slice(0, 200))
+    assert.ok(result.body.includes('"content":"hi"'), 'the pool text must reach the caller')
+    assert.ok(result.body.includes('data: [DONE]'), 'the stream must be terminated')
+    assert.ok(upstreamCalls > 0, 'the request must reach upstream')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('the edge rejects a wrong token', async (t) => {
+  const { apply } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  apply(ctx, { keys: [], managed: true, edgeToken: 'edge-token-1234567890' })
+  const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+  let status = 0
+  route.handler(
+    { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/v1/chat/completions',
+      headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer wrong-token' },
+      socket: { remoteAddress: '127.0.0.1' }, on() {} },
+    { writeHead(code) { status = code }, write() {}, end() {}, on() {} },
+  )
+  assert.equal(status, 401, 'a wrong edge token must be refused')
+})
