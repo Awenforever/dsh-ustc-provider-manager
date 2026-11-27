@@ -2658,11 +2658,6 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: ping2 route')
 
-  // Refs the profile's own providers declare: never unset those. This must be read from
-  // the config itself, not from the pool, or every pool ref looks "declared" and the
-  // legacy (pre-0.3) refs can never be cleaned up.
-  const discoveredRefs = declaredProviderRefs(ctx.get('configEditor'))
-
   const credentialsApi = () => {
     const credentials = ctx.get('credentials')
     return credentials && typeof credentials.set === 'function' ? credentials : null
@@ -2670,13 +2665,13 @@ async function syncProviderRow(action) {
 
   /** Remove a pool-owned secret; provider-owned refs are never touched. */
   async function dropSecret(ref) {
-    // Keys added by 0.2.0 used USTC_<LABEL>_API_KEY. Those are pool-owned too, but a ref
-    // the profile also declares must never be removed from under a provider.
-    // Legacy refs predate the USTC_POOL_ namespace and may be declared by a provider in
-    // another profile that shares this credential store. Keep them unless nothing
-    // declares them anywhere we can see.
-    // Only refs this plugin created are removed. Deleting a legacy USTC_* ref is outside
-    // what the README promises, and another profile sharing this store may declare it.
+    // Only refs this plugin created are removed. Legacy refs predate the USTC_POOL_
+    // namespace and another profile sharing this credential store may declare them, so
+    // deleting one is outside what the README promises.
+    //
+    // This used to consult the profile's declared refs. That check was replaced by this
+    // constant in 0.4.119 and the read was left behind; the guarantee now comes from the
+    // prefix alone, which is why it is stated here rather than implied.
     const legacyOwned = false
     if (typeof ref !== 'string' || (!ref.startsWith(POOL_REF_PREFIX) && !legacyOwned)) return
     const credentials = credentialsApi()

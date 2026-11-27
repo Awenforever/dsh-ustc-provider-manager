@@ -2175,3 +2175,12 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 - `/state` 里 `provider`、`baseURL`、整份 `keys` 副本、`probing` 前端都不读，每 8s 多传一份。
 
 **第四十七轮判定：0 个高危 -> 连续无高危 1/3**
+
+### 0.6.12：删掉一处「注释在说谎」的死读（第四十七轮低危第 4 条）
+
+`const discoveredRefs = declaredProviderRefs(...)` 每次 apply 读一遍 profile 后**丢弃**：
+消费者在 0.4.119（b18bff8）被换成 `legacyOwned = false` 时没删。更糟的是它上方的注释仍在承诺
+「profile 声明的 ref 绝不被 unset」——而实际保证只来自 `USTC_POOL_` 前缀。
+
+已删除该读取，并把注释改成描述**代码真正保证的事**，同时写明这个检查是何时被替换的。
+号池单测 185（无新增，回归通过）。
