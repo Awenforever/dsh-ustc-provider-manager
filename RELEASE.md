@@ -94,3 +94,13 @@ Local tag only: this repository still has no git remote, so nothing was pushed.
 
 Verify with `Get-FileHash -Algorithm SHA256` before installing. The package is 14 files /
 297928 bytes unpacked; `node scripts/preflight-release.mjs` exits 0 on the tagged commit.
+
+## 0.6.20 artifacts (built 2026-11-28) — final state of this line
+
+| Artifact | Bytes | SHA-256 | Tag |
+|---|---|---|---|
+| `dsh-ustc-provider-manager-0.6.20.tgz` | 88045 | `8165032BB4BA4DD9AFAB1665F25B91516A3429687879A5686C58050E2F82156A` | `v0.6.20` |
+
+This is the last build of the audit effort. The audit stop condition (three consecutive
+rounds with no high-severity finding) was **not reached**; see the final section of AUDIT.md
+for the per-round verdicts and the open list. Ship only with that known.
