@@ -2362,3 +2362,18 @@ test('the import route refuses the pool edge row and foreign secrets', async (t)
   assert.deepEqual(reasons, ['lb:reserved-id', 'other:not-a-ustc-key'], 'both unsafe candidates must be reported: ' + JSON.stringify(result.rejected))
   assert.equal(result.keys.some((key) => key.credential === 'USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token must never become a key')
 })
+
+test('adapter mode does not expose the edge at all', async (t) => {
+  // The edge only exists to serve the ustc-lb row that edge mode writes. In adapter mode
+  // there is no such row, so an open endpoint would be pure attack surface.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  apply(ctx, { keys: [], managed: true })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(ctx.routes.has('/plugins/dsh-ustc-provider-manager/v1/chat/completions'), false,
+    'adapter mode must not register the OpenAI edge: ' + JSON.stringify([...ctx.routes.keys()]))
+  assert.equal(ctx.routes.has('/plugins/dsh-ustc-provider-manager/import'), true, 'the import route stays available')
+})

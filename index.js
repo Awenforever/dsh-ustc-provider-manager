@@ -2883,7 +2883,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: import route')
 
-  ctx.effect(() => ctx.webServer.register({
+  if (edgeMode) ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: ROUTE + '/v1/chat/completions',
     handler: async (request, response) => {
