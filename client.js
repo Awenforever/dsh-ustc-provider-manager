@@ -4,10 +4,11 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.2';
+    const VERSION = '0.6.3';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
+const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
 
     const STYLE = {
       root: { display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0' },
@@ -264,6 +265,29 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const importKeys = async () => {
+        if (busy) return;
+        setBusy(true);
+        setMessage(null);
+        try {
+          const body = await call(IMPORT_ENDPOINT, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+            body: '{}',
+          });
+          const added = Array.isArray(body.imported) ? body.imported : [];
+          const skipped = Array.isArray(body.skipped) ? body.skipped : [];
+          setMessage(added.length === 0
+            ? { kind: 'ok', source: 'write', text: skipped.length === 0 ? '没有可导入的 USTC provider' : '全部已存在，跳过 ' + skipped.length + ' 个' }
+            : { kind: 'ok', source: 'write', text: '已导入 ' + added.join('、') + (skipped.length > 0 ? '；跳过 ' + skipped.length + ' 个已存在的' : '') });
+          await refresh();
+        } catch (error) {
+          setMessage({ kind: 'err', source: 'write', text: '导入失败：' + failText(error.reason) });
+        } finally {
+          setBusy(false);
+        }
+      };
+
       const toggle = async (id, enabled) => {
         if (pendingId !== null) return;
         setPendingId(id);
@@ -435,7 +459,15 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
             value: secret,
             onChange: (event) => setSecret(event.target.value),
           }),
-          h('button', { type: 'submit', style: STYLE.primary, disabled: busy }, busy ? '添加中…' : '添加 Key')),
+          h('button', { type: 'submit', style: STYLE.primary, disabled: busy }, busy ? '添加中…' : '添加 Key'),
+          ' ',
+          h('button', {
+            type: 'button',
+            style: STYLE.button,
+            disabled: busy,
+            title: '把 profile 里已有的 ustc-* provider 导入号池，已存在的会跳过',
+            onClick: () => void importKeys(),
+          }, busy ? '处理中…' : '从 provider 导入')),
         budgetLine,
         message === null ? null : h('div', {
           role: 'status',

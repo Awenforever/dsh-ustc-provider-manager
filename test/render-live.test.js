@@ -202,3 +202,18 @@ test("the header counts only real keys", async () => {
     app.dispose()
   }
 })
+
+test('the import button is present in the rendered section', async () => {
+  // The import route existed before the button did; a feature the user cannot reach is not
+  // shipped. This asserts the control is actually in the painted tree.
+  const state = { keys: [], budgetPoll: { ok: true, at: Date.now() }, version: '0.6.2' }
+  const app = mount({ state })
+  try {
+    await settle(app.runtime)
+    const shown = text(app.render()).join(' ')
+    assert.ok(shown.includes('从 provider 导入'), 'the import button must be rendered: ' + shown.slice(0, 240))
+    assert.ok(shown.includes('添加 Key'), 'the add form must still be rendered')
+  } finally {
+    app.dispose()
+  }
+})
