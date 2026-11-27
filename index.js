@@ -1512,19 +1512,27 @@ async function withdrawKeyRows(shouldStop) {
 async function syncEdgeRow({ edgeBaseURL, token }) {
   const editor = ctx.get('configEditor')
   const credentials = ctx.get('credentials')
-  if (editor === undefined || credentials === null) return { ok: false, reason: 'no-config-editor' }
+  // The credentials service may not be published yet on a cold start; wait for it rather
+  // than reporting a failure the next boot would have to repair by hand.
+  let store = credentials
+  if (editor === undefined || store === null || store === undefined) {
+    const late = await waitForService('credentials').catch(() => null)
+    if (late === null || late === undefined) return { ok: false, reason: 'credentials-unavailable' }
+    store = late
+  }
   // Resolve the token: an explicit config wins, then whatever is already stored (so a
   // restart keeps working), then a fresh random one.
   let value = typeof token === 'string' && token.length >= 16 ? token : null
-  if (value === null && typeof credentials.resolve === 'function') {
+  if (value === null && store && typeof store.resolve === 'function') {
     try {
-      const stored = await credentials.resolve(EDGE_TOKEN_REF)
+      const stored = await store.resolve(EDGE_TOKEN_REF)
       if (stored && typeof stored.value === 'string' && stored.value.length >= 16) value = stored.value
     } catch { /* fall through to minting */ }
   }
   if (value === null) value = mintEdgeToken()
-  if (typeof credentials.set === "function") {
-    try { await credentials.set(EDGE_TOKEN_REF, value) } catch { return { ok: false, reason: "credential-write-failed" } }
+  if (!store || typeof store.set !== 'function') return { ok: false, reason: 'credentials-unavailable' }
+  if (typeof store.set === 'function') {
+    try { await store.set(EDGE_TOKEN_REF, value) } catch { return { ok: false, reason: 'credential-write-failed' } }
   }
   const action = {
     id: PROVIDER,

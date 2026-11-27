@@ -1879,3 +1879,34 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 本轮补一条契约用例：profile 只声明 edge 行时，两把池内 key 仍各产出一行，且 `ustc-lb` 本身不显示为 key。
 
 额度卡单测 61 → **62**。
+
+### 0.6.1 真机验收：单条 `ustc-lb` 端点链路打通（隔离 profile `pilot`，端口 47621）
+
+**验收证据**：
+
+1. `dsh plugin --profile pilot add dsh-ustc-provider-manager-0.6.1.tgz` → exit 0，`version.js` = `0.6.1`；
+2. `dsh --profile pilot --dump-config` 显示**恰好一条** provider 行：
+   ```
+   ustc-lb:
+     api: openai-completions
+     baseURL: http://127.0.0.1:47621/plugins/dsh-ustc-provider-manager/v1
+     apiKeyEnv: USTC_POOL_LB_EDGE_TOKEN
+     models: deepseek-v4-flash-ascend / smart/default / deepseek-flash …
+   ```
+3. 令牌自铸成功：`.credentials.yaml` 中存在 `USTC_POOL_LB_EDGE_TOKEN`（53 字符）；
+4. 用该令牌 POST 端点 → **200**，返回标准 OpenAI SSE：`data: {"object":"chat.completion.chunk",…}` + `data: [DONE]`；
+5. 同一次请求在号池侧留下真实痕迹：`served=pilot1:1`，三窗额度均更新（3h 40.0% / 12h 17.2% / 24h 15.5%）。
+
+即：**pi-ai 拥有的 `ustc-lb` 路由 → 本地端点 → 选 key → 真实上游**，全链路成立。
+
+#### 真机暴露、单测未能发现的缺陷（已修，0.6.1）
+
+0.6.0 在真机日志里出现 `edge-row-failed: Cannot read properties of undefined (reading 'resolve')`，
+原因是 `syncEdgeRow` 冷启动时 `ctx.get('credentials')` 尚未发布即直接使用。单测里桩上下文总是同步就绪，故未覆盖。
+已改为：等待服务出现再解析令牌；服务缺失时返回可诊断的 `credentials-unavailable` 而非崩溃。
+
+#### 仍未完成
+
+1. 「设置-USTC号池」页的一键导入与 key 管理（用户明确要求）；
+2. 端点返回的 `delta` 在本次实测中为空（`finish_reason: stop` 正常）——上游对极短 `max_tokens` 的回复可能为空，需用正常 `max_tokens` 复测确认文本透传；
+3. desktop profile 的默认模型切换（需用户批准）。
