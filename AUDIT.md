@@ -1871,3 +1871,11 @@ dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
 1. 额度卡仍按 per-key provider 行发现 key，edge 模式下会看到 0 条 → 必须改从 `/keys` 读取；
 2. 设置页的「一键导入」与 key 管理页；
 3. 升级迁移后旧的 `ustc-<id>` 行是否被完全撤回（单测覆盖，真机待验）。
+
+### 额度卡 1.3.36：edge 模式下的 key 发现（契约已存在，本轮补验证）
+
+edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 0 条 key。
+额度卡早就有 `/keys` 通道（`createPoolKeySource` → `poolKeysToRows`），因此它是该形态下的**唯一来源**。
+本轮补一条契约用例：profile 只声明 edge 行时，两把池内 key 仍各产出一行，且 `ustc-lb` 本身不显示为 key。
+
+额度卡单测 61 → **62**。
