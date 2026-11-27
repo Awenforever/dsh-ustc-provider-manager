@@ -2055,3 +2055,33 @@ edge 模式下 profile 里只有一条 `ustc-lb` 行，按凭据扫描会发现 
 2. **重试迭代生效**：夹具 key 没有凭据，池子依次尝试到 `BETA` 才放弃——说明端点路径确实在换 key，而不是只试第一把。
 
 错误以 SSE 帧返回（`data: {...}`），符合「pi-ai 已在流式、读不到 500」的设计。
+
+### 第四十五轮 audit45-edgepath（1 高危，已修）v0.6.8
+
+**通过实测成立**（真 HTTP：mock 上游 + 真 apply/真路由）：
+
+| 项 | 实测 |
+|---|---|
+| 重试 | 429 → 上游真被调 2 次（`sk-a→sk-b`），调用方收 `content:"hi"`+`[DONE]`；503 同样换 key；单 key 429 无 key 可换 → SSE error，不伪装成功 |
+| 熔断 | 5×500 后 `stage=blocked failures=5`；立即请求收「号池熔断中」且上游命中停 5；`/reset` 后第 6 次命中恢复 |
+| 并发 | concurrency=1 + 3 并发：inflight 峰值 1、上游并发峰值 1，3 条流完整，结束归 0 |
+| 排队 | 单 key 打满时 B 等 665ms 获槽后正常出流；`queueTimeoutMs=300` 时 355ms 收 SSE error（有界等待，非立即失败） |
+
+**高危：客户端断开后 key 槽位不释放。** 实测收 185B 后 destroy，inflight 连续 2.8s 恒为 1，新请求等满预算报 busy；
+槽位直到**被弃上游流自己结束**才归还（实测 3142ms ≈ 上游寿命 3040ms）。默认 idle 300s ⇒ 单条被弃请求最多占槽 5 分钟；
+每 key 8 并发 ⇒ 8 条断开可打满一把 key。
+
+根因：`request.on('close')` 挂在 `readBody()` 之后，而 Node 的 `IncomingMessage` 在请求体读完即触发 close（早于挂载）后不再触发；
+`streamImpl` 也没拿到 AbortSignal，`closed` 分支实为死代码。**AUDIT.md 此前声称「客户端断开即停」，是错的。**
+
+修复：
+- 改挂 `response.on('close', ...)`（连接真正关闭时触发）；
+- 新建 `AbortController` 并把 `signal` 传进 `streamImpl`（该函数早已支持 signal 且把 ABORTED 视为不 strike key）；
+- `finished` 标志避免正常结束后误 abort；`finally` 里移除监听。
+
+新增用例「客户端挂断释放 key 槽位」：桩用永不自行结束的 `ReadableStream`，断言 handler 注册了 `close` 监听、且挂断后上游 `signal` 真的 abort。
+**并验证该用例有判别性**：改回 `request.on('close')` 后用例转红（脚本内改→跑→恢复，确认 `index.js` 已还原、无 `.bak` 残留）。
+
+号池单测 180 → **181**。
+
+**第四十五轮判定：1 个高危 -> 连续无高危归零（0/3）**

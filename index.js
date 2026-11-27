@@ -2917,10 +2917,21 @@ async function syncProviderRow(action) {
       const id = 'chatcmpl-' + Math.random().toString(36).slice(2, 12)
       const model = parsed.options.model
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive' })
+      // A client that hangs up must release its key slot immediately. Listening on the
+      // request was wrong: Node fires IncomingMessage 'close' as soon as the body is read,
+      // which is before this line, so the flag never flipped and the slot stayed taken for
+      // the whole upstream lifetime (measured 3.1s here, up to the 300s idle timeout).
       let closed = false
-      try { request.on('close', () => { closed = true }) } catch { /* no lifecycle */ }
+      let finished = false
+      const controller = new AbortController()
+      const onClose = () => {
+        if (finished) return
+        closed = true
+        try { controller.abort() } catch { /* already aborted */ }
+      }
+      try { response.on('close', onClose) } catch { /* no lifecycle */ }
       try {
-        for await (const chunk of streamImpl(parsed.options)) {
+        for await (const chunk of streamImpl(Object.assign({}, parsed.options, { signal: controller.signal }))) {
           if (closed) break
           for (const out of chunksFromInternal(chunk, id, model)) response.write(sseFrame(out))
         }
@@ -2935,7 +2946,9 @@ async function syncProviderRow(action) {
           response.write(SSE_DONE)
         }
       } finally {
-        response.end()
+        finished = true
+        try { response.removeListener('close', onClose) } catch { /* no lifecycle */ }
+        try { response.end() } catch { /* already gone */ }
       }
     },
   }), 'dsh-ustc-provider-manager: openai edge')

@@ -2408,3 +2408,59 @@ test('the import route accepts the refs a real profile actually has', async (t) 
   assert.equal(importedRefs.includes('OPENAI_API_KEY'), false, 'a foreign secret must never be imported')
   assert.equal(importedRefs.includes('USTC_POOL_LB_EDGE_TOKEN'), false, 'the edge token must never be imported')
 })
+
+test('a client that hangs up releases its key slot', async (t) => {
+  // Measured defect (2026-11-27): the handler listened on request 'close', which Node fires
+  // when the body is read — before the listener existed. The flag never flipped, the slot
+  // stayed held for the whole upstream lifetime, and eight abandoned requests could pin a key.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-h1': { displayName: 'h1', baseURL: 'https://hang.test/', apiKeyEnv: 'USTC_H1_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_H1_API_KEY', 'sk-h1')
+  const realFetch = globalThis.fetch
+  let upstreamAborted = false
+  globalThis.fetch = async (_url, init) => {
+    const signal = init && init.signal
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'))
+        // Never closes on its own: the client is the only thing that can end this.
+        if (signal) signal.addEventListener('abort', () => { upstreamAborted = true; try { controller.error(new Error('aborted')) } catch { /* already closed */ } }, { once: true })
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [{ id: 'h1', label: 'h1', credential: 'USTC_H1_API_KEY' }], managed: true, edgeMode: true, edgeToken: 'edge-token-0123456789' })
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+    assert.ok(route, 'the edge route must exist in edge mode')
+    const listeners = new Map()
+    const response = {
+      status: 0,
+      writeHead(code) { this.status = code },
+      write() {},
+      end() {},
+      on(event, handler) { listeners.set(event, handler) },
+      removeListener(event) { listeners.delete(event) },
+    }
+    const payload = JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] })
+    const running = route.handler(
+      { method: 'POST', url: '/v1/chat/completions', headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer edge-token-0123456789' },
+        socket: { remoteAddress: '127.0.0.1' },
+        on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+      response,
+    )
+    // Let the request reach upstream, then simulate the client hanging up.
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    assert.equal(typeof listeners.get('close'), 'function', 'the handler must listen for the client closing')
+    listeners.get('close')()
+    await running.catch(() => null)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    assert.equal(upstreamAborted, true, 'a client hang-up must abort the upstream request, not leave it running')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
