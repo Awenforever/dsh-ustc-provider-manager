@@ -2542,3 +2542,71 @@ test('a request made during startup waits for the token instead of failing', asy
   )
   assert.equal(status, 200, 'a request during startup must wait for the token, not fail: ' + status)
 })
+
+test('a stream that dies mid-answer ends with an error finish, not a silent stop', async (t) => {
+  // Silent truncation is worse than an error: the caller would show half an answer as if it
+  // were the whole one. Once bytes reached the caller a retry would duplicate them, so the
+  // pool closes the stream with an error finish -- and every carrier must honour it.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-t1': { displayName: 't1', baseURL: 'https://trunc.test/', apiKeyEnv: 'USTC_T1_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_T1_API_KEY', 'sk-t1')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(
+    'data: {"choices":[{"delta":{"content":"half an ans"}}]}\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  try {
+    apply(ctx, { keys: [{ id: 't1', label: 't1', credential: 'USTC_T1_API_KEY' }], managed: true })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let finish = null
+    for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 32, sessionId: 'trunc-1' })) {
+      if (chunk && chunk.type === 'finish') finish = chunk
+    }
+    assert.ok(finish !== null, 'the stream must end with a finish chunk')
+    assert.equal(finish.reason && finish.reason.kind, 'error', 'a truncated stream must finish as an error, got ' + JSON.stringify(finish.reason))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('the edge reports a truncated stream as an error', async (t) => {
+  // The edge used to write finish_reason 'stop' unconditionally, so a stream that died
+  // mid-answer looked like a complete one to pi-ai: 200 plus half the text, no error.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-t2': { displayName: 't2', baseURL: 'https://trunc.test/', apiKeyEnv: 'USTC_T2_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_T2_API_KEY', 'sk-t2')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(
+    'data: {"choices":[{"delta":{"content":"half an ans"}}]}\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  try {
+    applyRaw(ctx, { keys: [{ id: 't2', label: 't2', credential: 'USTC_T2_API_KEY' }], managed: true, edgeMode: true, edgeToken: 'edge-token-0123456789' })
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+    assert.ok(route, 'the edge route must exist')
+    const chunks = []
+    const payload = JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'hi' }] })
+    await route.handler(
+      { method: 'POST', url: '/v1/chat/completions',
+        headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer edge-token-0123456789' },
+        socket: { remoteAddress: '127.0.0.1' },
+        on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+      { writeHead() {}, write(chunk) { chunks.push(String(chunk)) }, end() {}, on() {}, removeListener() {} },
+    )
+    const body = chunks.join('')
+    assert.ok(body.includes('half an ans'), 'the delivered bytes still reach the caller: ' + body.slice(0, 200))
+    assert.ok(body.includes('"error"'), 'a truncated stream must be reported as an error frame: ' + body.slice(0, 300))
+    assert.equal(body.includes('"finish_reason":"stop"'), false, 'it must not be presented as a clean stop: ' + body.slice(0, 300))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

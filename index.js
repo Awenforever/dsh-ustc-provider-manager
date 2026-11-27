@@ -3017,12 +3017,28 @@ async function syncProviderRow(action) {
       }
       try { response.on('close', onClose) } catch { /* no lifecycle */ }
       try {
+        // The pool reports a broken or refused stream as a `finish` chunk with an error
+        // reason, after the bytes it already delivered. Writing 'stop' regardless would turn
+        // a truncated answer into a complete-looking one -- the caller would show half an
+        // answer as if it were the whole thing.
+        let finishKind = null
+        let finishFailure = null
         for await (const chunk of streamImpl(Object.assign({}, parsed.options, { signal: controller.signal }))) {
           if (closed) break
+          if (chunk && chunk.type === 'finish') {
+            finishKind = chunk.reason && typeof chunk.reason.kind === 'string' ? chunk.reason.kind : null
+            finishFailure = chunk.reason && chunk.reason.failure ? chunk.reason.failure : null
+            continue
+          }
           for (const out of chunksFromInternal(chunk, id, model)) response.write(sseFrame(out))
         }
         if (!closed) {
-          response.write(sseFrame(finalChunk(id, model, 'stop')))
+          if (finishKind === 'error' || finishKind === 'aborted') {
+            const detail = finishFailure && finishFailure.message ? String(finishFailure.message) : finishKind
+            response.write(sseFrame({ error: { message: detail, type: 'pool_error', code: finishFailure && finishFailure.code } }))
+          } else {
+            response.write(sseFrame(finalChunk(id, model, finishKind === null ? 'stop' : 'stop')))
+          }
           response.write(SSE_DONE)
         }
       } catch (error) {
