@@ -1725,3 +1725,19 @@ dsh plugin --profile pilot add dsh-ustc-quota-1.3.35.tgz
 多次 `pwsh` 工具调用在 **1800s 超时**后返回（`Auto review ... TIMEOUT / RATE_LIMIT`），包括：
 `dsh --dump-config`、建 pilot profile、启动实例、回滚演练。已成功的调用都是**短命令**。
 这是审批自动审查与子 agent 共用同一模型额度导致的，不是插件缺陷。
+
+### B 阶段试点 · 回滚演练完成（2026-11-27 12:46）
+
+用**短命令分步**重跑，避开了长命令超时：
+
+| 步骤 | 命令 | 结果 |
+|---|---|---|
+| 1. DryRun | `rollback-default-model.ps1 -Profile pilot -Provider pilot-direct -DryRun` | `would change` 1 处，exit 0 |
+| 2. 实写 | 同上去掉 `-DryRun` | `done: 1 changed`，`provider: ustc-lb → pilot-direct`，**`model` 保留**，生成 `.bak-rollback-20261127-124632`，exit 0 |
+| 3. 回滚后健康 | `/state` + `selftest n=1` | `version=0.4.124 fuse=pass`，`ok=1/1` |
+| 4. 反向（-Force） | `... -Provider ustc-lb -Force` | `provider: pilot-direct → ustc-lb`，exit 0，再次备份 |
+| 5. 最终 | `selftest n=2` | `ok=2/2`，`byKey={pilot1:2}` |
+
+**演练结论**：脚本可正向、反向切换默认模型；`model` 行始终保留；每次写入前产生备份；切换后实例不重启即生效且请求正常。
+
+**守卫行为也已验证**：pilot 未声明 `ustc-wjh` 时 `-Provider ustc-wjh` 正确 exit 6（第 34 轮那个「只认表首 provider」的高危不复发）。

@@ -62,5 +62,7 @@ Verified on 2026-11-27 with the packaged artifacts:
 - `/state` and `/snapshot` answer; a real model request succeeds (`selftest n=2` → 2/2, dispatched to the pool key);
 - fuse drill: 5 trips → blocked; the next request is refused in 250 ms with 0 upstream calls; `/reset` restores pass and requests succeed again.
 
-Not yet done: the rollback drill on the pilot profile (tool-call timeouts stopped it), the desktop-window
-visual check, and switching the default model (needs operator approval).
+Rollback drill: done. `-Provider pilot-direct` switched the default and kept the model line, a `.bak-rollback-*`
+backup was written, the instance stayed healthy (`selftest 1/1`), and `-Provider ustc-lb -Force` switched it back
+(`selftest 2/2`). Still open: the desktop-window visual check, and switching the *desktop* default model (needs
+operator approval).
