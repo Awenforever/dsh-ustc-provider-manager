@@ -862,7 +862,16 @@ export function apply(ctx, config = {}) {
         // A transient failure with nothing delivered yet will be retried on this same key.
         // That retry is still the same request, so it must not strike or rest the key twice.
         const transientFault = code === 'SERVER' || code === 'TRANSPORT' || code === 'TIMEOUT' || code === 'STREAM_CLOSED'
-        const willRetrySameKey = transientFault && yielded === 0
+        // Retrying this key is only right when there is nothing else to try. With another
+        // eligible key the pool must move on: a sticky binding would otherwise send the same
+        // failing key back, spending 2 extra upstream calls per request while healthy keys
+        // sat idle, and the bad key would never accumulate the strikes that rest it.
+        const now = Date.now()
+        const anotherKeyAvailable = pool.keys.some((other) => other.id !== key.id
+          && other.enabled
+          && !tried.has(other.id)
+          && poolEligibility(other, pool.limits, now) === null)
+        const willRetrySameKey = transientFault && yielded === 0 && !anotherKeyAvailable
           && (transientRetries.get(key.id) ?? 0) < MAX_TRANSIENT_RETRIES
         if (!willRetrySameKey) pool.noteKeyError(key.id, { code, status, at: Date.now(), message: scrub(String(error && error.message || error)).slice(0, 120) })
         // A store that is still starting up is nobody's fault: it must not cool the key.

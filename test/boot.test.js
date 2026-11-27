@@ -2659,3 +2659,54 @@ test('a single-key pool retries a transient server error', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('a sticky session moves to a healthy key instead of retrying the same one', async (t) => {
+  // Measured by round 51: with another key available the pool retried the failing key twice
+  // first, so a bound session paid 3 upstream attempts per request while healthy keys idled,
+  // and the failing key never collected the strikes that would rest it.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-m1': { displayName: 'm1', baseURL: 'https://m.test/', apiKeyEnv: 'USTC_M1_API_KEY' },
+      'ustc-m2': { displayName: 'm2', baseURL: 'https://m.test/', apiKeyEnv: 'USTC_M2_API_KEY' },
+      'ustc-m3': { displayName: 'm3', baseURL: 'https://m.test/', apiKeyEnv: 'USTC_M3_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  for (const ref of ['USTC_M1_API_KEY', 'USTC_M2_API_KEY', 'USTC_M3_API_KEY']) ctx.credentials.set(ref, 'sk-' + ref)
+  const realFetch = globalThis.fetch
+  const touched = []
+  let badKey = null
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && init.headers.authorization) || '')
+    touched.push(auth)
+    if (auth === badKey) return new Response('boom', { status: 500, headers: { 'content-type': 'text/plain' } })
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'm1', label: 'm1', credential: 'USTC_M1_API_KEY' },
+      { id: 'm2', label: 'm2', credential: 'USTC_M2_API_KEY' },
+      { id: 'm3', label: 'm3', credential: 'USTC_M3_API_KEY' },
+    ], managed: true })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const adapter = ctx.adapters.get('ustc-lb')
+    // Bind the session to m1 with a healthy first turn.
+    const first = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    for await (const _chunk of first.stream({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 8, sessionId: 'sticky-1' })) { /* drain */ }
+    badKey = touched[touched.length - 1]
+    touched.length = 0
+    const second = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let finish = null
+    for await (const chunk of second.stream({ messages: [{ role: 'user', content: 'again' }], maxTokens: 8, sessionId: 'sticky-1' })) {
+      if (chunk.type === 'finish') finish = chunk
+    }
+    assert.equal(finish && finish.reason && finish.reason.kind, 'stop', 'the request must succeed on another key')
+    assert.equal(touched.length, 2, 'the pool must try the bad key once then move on, got ' + touched.length + ' attempts')
+    assert.notEqual(touched[1], badKey, 'the second attempt must use a different key')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
