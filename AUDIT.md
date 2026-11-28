@@ -2636,3 +2636,33 @@ Error: Expected YAML collection at records. Remaining path: client-connection/br
 新增用例「凭据错误绝不回显它读不到的密钥」。号池单测 193 → **194**。
 
 **第五十四轮判定：1 个高危 -> 连续无高危归零（0/3）**
+
+### 第五十四轮（审计完整版）：**3 类高危 + 2 类次要，已修** v0.6.22
+
+我自己的探针只找到 1 条；审计补出了其余几条，全部复现并修复。
+
+| 编号 | 泄漏面 | 根因 | 状态 |
+|---|---|---|---|
+| C02 | 401 回显 `base64("Bearer "+key)` → 解码即完整 key；出现于 `error.message`、`failure`、`/state` log、`/state` keys 的 `lastError`、`GET /keys`、客户端事件列表 | `scrub` 只替换 `base64(secret)`，未覆盖实际发出的 `Bearer <secret>` | 修 |
+| C10 | `/import` 的 `discovery-failed` 原文透传（含 key） | 该处只 `slice` 未 `scrub` | 修 |
+| C11–C13 | `/key` POST/DELETE、`/keys` POST 的 `persist-failed` 含 key | `persistKeys` 的 catch 直接返回原始 message | 修 |
+| C07 | 401 body 在 300 字符截断处留下 `sk-SECRET-`（10 字符前缀） | 截断发生在脱敏之前，编码片段无法字面匹配 | 修（见下）|
+| C15 | `/state` 原样返回带 userinfo 的 `baseURL`（如 `https://user:KEY@gw/`）| `/state` 未做与诊断视图相同的 userinfo 脱敏 | 修 |
+
+#### 修复要点
+
+1. `scrub()` 现在同时替换 `base64/base64url` 的 **`Bearer <secret>`**（以及小写变体）——那才是网关真正看到的东西；
+2. 追加一条通用规则：**长度 ≥40 的连续 `[A-Za-z0-9+/_=-]` 片段一律视为编码负载并替换为 `<redacted>`**。
+   这条专门对付 C07：被截断的 base64 片段无法按字面匹配，但它的形态可识别；
+3. `persistKeys` / `import` / `keys-discovery` / `edge-row` / `orphans` 等**所有**由第三方错误文本构造的 reason 统一过 `scrub`；
+4. `/state` 的 `baseURL` 做 userinfo 脱敏（与既有诊断视图同一规则）。
+
+#### 复验
+
+用审计的四个用例重跑：**`C02=ok C10=ok C11=ok C15=ok`**。新增用例「回显的 Authorization 不能以编码形式返回」，号池单测 194 → **195**。
+
+#### 这轮的教训
+
+我先写了一个探针、找到一条、就准备收工——**审计补出了 4 条我没想到的**，
+其中 C02（编码回显）正是「我以为 scrub 已经覆盖」的地方。
+**「我验证过」和「覆盖完整」是两件事**：单点自查容易把「我构造的那一种」当成全部。

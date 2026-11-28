@@ -1787,7 +1787,7 @@ async function syncProviderRow(action) {
       if (/overrid/i.test(message)) {
         return { ok: false, reason: 'llm-pi-ai-overridden: 把 llm-pi-ai 的 config 移到 profile 层，或从 $DSH_HOME/cordis.patch.yml 删除该条目' }
       }
-      return { ok: false, reason: String(error && error.message || error).slice(0, 160) }
+      return { ok: false, reason: scrub(String(error && error.message || error)).slice(0, 160) }
     }
   }
 
@@ -1946,14 +1946,25 @@ async function syncProviderRow(action) {
       if (typeof secret !== 'string' || secret.length < 4) continue
       out = out.split(secret).join('<redacted>')
       // A gateway that echoes base64(Authorization) must not hand the key back.
-      for (const encoded of [Buffer.from(secret).toString('base64'), Buffer.from(secret).toString('base64url')]) {
-        if (encoded.length >= 8) out = out.split(encoded).join('<redacted>')
+      // What leaves this process is `Bearer <secret>`, and a gateway may echo THAT encoded.
+      const forms = [
+        Buffer.from(secret),
+        Buffer.from('Bearer ' + secret),
+        Buffer.from('bearer ' + secret),
+      ]
+      for (const buffer of forms) {
+        for (const encoded of [buffer.toString('base64'), buffer.toString('base64url')]) {
+          if (encoded.length >= 8) out = out.split(encoded).join('<redacted>')
+        }
       }
     }
     return out
       .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-<redacted>')
       .replace(/\bustc-[A-Za-z0-9_-]{8,}/g, 'ustc-<redacted>')
       .replace(/\bBearer\s+[A-Za-z0-9._-]{8,}/gi, 'Bearer <redacted>')
+      // A long opaque run is not readable prose: it is an encoded payload (possibly a
+      // truncated echo of the Authorization header, which no literal match can catch).
+      .replace(/[A-Za-z0-9+/_=-]{40,}/g, '<redacted>')
   }
 
   const adapter = {
@@ -2039,7 +2050,7 @@ async function syncProviderRow(action) {
           note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
         } else note({ kind: 'edge-mode', provider: PROVIDER })
       } catch (error) {
-        note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
+        note({ kind: 'register-failed', reason: scrub(String(error && error.message || error)).slice(0, 160) })
       }
       // Advertise keys that predate the provider rows, now that registration is done.
     // A poll started before the services were ready can also hang in-flight, in which case
@@ -2049,7 +2060,7 @@ async function syncProviderRow(action) {
       // start fail silently on one side.
       if (edgeMode) {
         await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
-          note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+          note({ kind: 'edge-row-failed', reason: scrub(String(error && error.message || error)).slice(0, 120) })
         })
         await withdrawKeyRows(() => cancelled).catch(() => { /* migration is best effort */ })
       } else {
@@ -2057,7 +2068,7 @@ async function syncProviderRow(action) {
       }
       if (cancelled) return
       await adoptOrphans(() => cancelled).catch((error) => {
-        note({ kind: 'orphans-skipped', reason: String(error && error.message || error).slice(0, 120) })
+        note({ kind: 'orphans-skipped', reason: scrub(String(error && error.message || error)).slice(0, 120) })
       })
       if (cancelled) return
       await withdrawOrphanedRows(() => cancelled).catch(() => { /* cosmetic */ })
@@ -2087,7 +2098,7 @@ async function syncProviderRow(action) {
         if (resolution.error !== null) {
           const declared = declaredProviderRefs()
           if (declared.size > 0 || pool.keys.length === 0) {
-            note({ kind: 'keys-discovery-failed', reason: resolution.error.slice(0, 120) })
+            note({ kind: 'keys-discovery-failed', reason: scrub(resolution.error).slice(0, 120) })
             return
           }
         }
@@ -2110,7 +2121,7 @@ async function syncProviderRow(action) {
       if (cancelled) return
       if (edgeMode && edgeTokenValue === null) {
         await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
-          note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+          note({ kind: 'edge-row-failed', reason: scrub(String(error && error.message || error)).slice(0, 120) })
         })
       }
       try {
@@ -2121,7 +2132,7 @@ async function syncProviderRow(action) {
         }
         note(edgeMode ? { kind: 'edge-mode', provider: PROVIDER } : { kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
       } catch (error) {
-        note({ kind: 'register-failed', reason: String(error && error.message || error).slice(0, 160) })
+        note({ kind: 'register-failed', reason: scrub(String(error && error.message || error)).slice(0, 160) })
       }
       // Only now: this edits the same config file the withdrawal just wrote.
       void (async () => {
@@ -2130,7 +2141,7 @@ async function syncProviderRow(action) {
         // One provider row, written by syncEdgeRow above. Backfilling here would recreate a
         // row per key, which is exactly what migration removed.
         await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
-          note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+          note({ kind: 'edge-row-failed', reason: scrub(String(error && error.message || error)).slice(0, 120) })
         })
         await withdrawKeyRows(() => cancelled).catch(() => { /* migration is best effort */ })
       } else {
@@ -3000,7 +3011,7 @@ async function syncProviderRow(action) {
       return withWriteLock(async () => {
         let candidates = []
         try { candidates = discoverKeysFromConfig(ctx.get('configEditor')) } catch (error) {
-          json(response, { ok: false, reason: 'discovery-failed: ' + String(error && error.message || error).slice(0, 120) })
+          json(response, { ok: false, reason: 'discovery-failed: ' + scrub(String(error && error.message || error)).slice(0, 120) })
           return
         }
         const existing = new Set(currentKeys().map((key) => key.id))
@@ -3120,7 +3131,10 @@ async function syncProviderRow(action) {
       if (debugDenied(request, response)) return
       json(response, {
       provider: PROVIDER,
-      baseURL,
+      // A baseURL may carry credentials in its userinfo; the state endpoint is read by the
+      // settings panel and by anything that can reach it, so it gets the same treatment as
+      // the diagnostics view below.
+      baseURL: String(baseURL).replace(/\/\/[^/@]*@/, '//<redacted>@'),
       keys: pool.state(),
       fuse: {
         failures: fuse.failures,

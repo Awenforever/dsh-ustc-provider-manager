@@ -2802,3 +2802,36 @@ test('a credential error never echoes the secret it failed to read', async (t) =
     globalThis.fetch = realFetch
   }
 })
+
+test('an echoed Authorization header cannot come back encoded', async (t) => {
+  // Round 54: scrub() redacted base64(secret) but not base64("Bearer "+secret) — which is
+  // what a gateway actually sees. Decoding the echo returned the key in full.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const SECRET = 'sk-ECHO-' + Math.random().toString(36).slice(2, 10)
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-e1': { displayName: 'e1', baseURL: 'https://echo.test/', apiKeyEnv: 'USTC_E1_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_E1_API_KEY', SECRET)
+  const encoded = Buffer.from('Bearer ' + SECRET).toString('base64')
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'bad', auth: encoded }),
+    { status: 401, headers: { 'content-type': 'application/json' } })
+  try {
+    apply(ctx, { keys: [{ id: 'e1', label: 'e1', credential: 'USTC_E1_API_KEY' }], managed: true, fuseThreshold: 99 })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const prepared = await ctx.adapters.get('ustc-lb').prepareCall('ustc-lb', 'deepseek-flash')
+    let failure = null
+    try {
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'x' }], maxTokens: 8, sessionId: 'echo-1' })) { /* drain */ }
+    } catch (error) { failure = error }
+    assert.ok(failure !== null, 'the 401 must fail the request')
+    const seen = [String(failure.message), String(failure.failure && failure.failure.message)].join('|')
+    assert.equal(seen.includes(SECRET), false, 'the key must not appear')
+    assert.equal(seen.includes(encoded), false, 'nor may the encoded Authorization header')
+    assert.equal(seen.includes('Bearer ' + SECRET), false, 'nor the raw header')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
