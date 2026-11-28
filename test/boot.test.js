@@ -2914,3 +2914,35 @@ test('a 404 on one key does not fail the request while another key works', async
     globalThis.fetch = realFetch
   }
 })
+
+test('adding a key on a later apply does not multiply provider rows', async (t) => {
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  for (const n of [1, 2, 3]) ctx.credentials.set('USTC_POOL_K' + n + '_API_KEY', 'sk-' + n)
+  const base = { managed: true, edgeMode: true, edgeToken: 'edge-token-000000000002' }
+  applyRaw(ctx, { ...base, keys: [{ id: 'k1', label: 'k1', credential: 'USTC_POOL_K1_API_KEY' }, { id: 'k2', label: 'k2', credential: 'USTC_POOL_K2_API_KEY' }] })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  applyRaw(ctx, { ...base, keys: [{ id: 'k1', label: 'k1', credential: 'USTC_POOL_K1_API_KEY' }, { id: 'k2', label: 'k2', credential: 'USTC_POOL_K2_API_KEY' }, { id: 'k3', label: 'k3', credential: 'USTC_POOL_K3_API_KEY' }] })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  const providers = (rows[0].entry.options.config && rows[0].entry.options.config.providers) || rows[0].override.providers || {}
+  assert.deepEqual(Object.keys(providers).sort(), ['ustc-lb'], 'still exactly one row: ' + JSON.stringify(Object.keys(providers)))
+})
+
+test('switching to adapter mode registers an adapter and keeps per-key rows', async (t) => {
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_POOL_D1_API_KEY', 'sk-d1')
+  applyRaw(ctx, { keys: [{ id: 'd1', label: 'd1', credential: 'USTC_POOL_D1_API_KEY' }], managed: true, edgeMode: true, edgeToken: 'edge-token-000000000004' })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  applyRaw(ctx, { keys: [{ id: 'd1', label: 'd1', credential: 'USTC_POOL_D1_API_KEY' }], managed: true, edgeMode: false })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  assert.equal(ctx.adapters.has('ustc-lb'), true, 'adapter mode must register the route')
+  const providers = (rows[0].entry.options.config && rows[0].entry.options.config.providers) || rows[0].override.providers || {}
+  assert.ok(Object.keys(providers).includes('ustc-d1'), 'adapter mode advertises one row per key: ' + JSON.stringify(Object.keys(providers)))
+})
