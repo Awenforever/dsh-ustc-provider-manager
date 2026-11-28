@@ -2512,3 +2512,23 @@ n1(500) → n2(401) → 回来重试 n1 → 200 + finish=stop   ✅
 
 上一轮我判定「无法定位原因，撤回」。事后看，原因就在我读过的那段代码里——
 我读到了 `break`，但没意识到它挡在我插入的分支前面。**撤回是对的（不留未验证代码），但放弃得太早**。
+
+### 0.6.20 修复的**真机级验证**（真 socket 上游）
+
+上一次只是单测。本轮用**真实 HTTP 服务器**当上游（真 socket、真 adapter 派发、真 401/500）：
+
+```
+构造：k1 首次 500；k2 恒 401；k1 再次请求 200
+实测：upstreamCalls=3  flaky=k1  text="recovered"  finish="stop"  failure=null
+```
+
+即 `k1(500) → k2(401) → k1(200)` —— 请求**成功**，没有再出现「本可成功却失败」。
+
+注：脚本退出时 Node 报了 `Assertion failed: ... uv_handle_closing`，那是我在 `server.close()` 后立刻 `process.exit(0)` 的收尾问题，
+与插件无关（结果行在断言之前已完整输出）。
+
+#### 本轮仍未能完成的
+
+我原本想在**真实 DSH 主机**上验证这条修复，但自建实例启动卡在「Plugins waiting for services (6)」
+（`connection` / `fileUploads` 缺失），未能提供 URL。该现象与此前记录的 carrier 启动问题一致，本轮未深究。
+因此这条修复的验证层级是「真 socket + 真 adapter」，**不是「真宿主」**。
