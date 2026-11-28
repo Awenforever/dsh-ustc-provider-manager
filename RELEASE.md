@@ -104,3 +104,16 @@ Verify with `Get-FileHash -Algorithm SHA256` before installing. The package is 1
 This is the last build of the audit effort. The audit stop condition (three consecutive
 rounds with no high-severity finding) was **not reached**; see the final section of AUDIT.md
 for the per-round verdicts and the open list. Ship only with that known.
+
+## 0.6.27 artifacts (built 2026-11-28) — audit stop condition reached
+
+| Artifact | Bytes | SHA-256 | Tag |
+|---|---|---|---|
+| `dsh-ustc-provider-manager-0.6.27.tgz` | 88680 | `CD7C16AE4D58CB0B64BB245A83C862766D3DB102B6A7D51DD47E8727E3005630` | `v0.6.27` |
+
+Audit stop condition (three consecutive rounds with no high-severity finding) was reached at
+rounds 56, 57 and 58. The three rounds used independent methods: configuration lifecycle,
+panel rendering, and randomised invariants over the admission algorithm.
+
+Local tag only: this repository has no git remote, so nothing was pushed and no GitHub
+release exists. Verify with `Get-FileHash -Algorithm SHA256` before installing.
