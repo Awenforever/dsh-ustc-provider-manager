@@ -289,8 +289,8 @@ test('the availability line never overstates what the pool can do', async () => 
     const state = Object.assign({ version: '0.6.25', budgetPoll: item.budgetPoll === undefined ? { ok: true, at: Date.now() } : item.budgetPoll },
       item.fuse === undefined ? {} : { fuse: item.fuse }, item.admission === undefined ? {} : { admission: item.admission })
     // /keys is a separate endpoint; the harness serves it from the top-level `keys`.
-    // The "read failed" banner only appears when the /keys request throws, which this
-    // harness cannot simulate; that path is left to the dedicated failure tests.
+    // The "read failed" banner needs the /keys request to throw, which this harness cannot
+    // reproduce yet; the branch is covered by reading it, not by a test. Recorded in STATUS.
     const app = mount({ state, keys: item.keys })
     try {
       await settle(app.runtime)

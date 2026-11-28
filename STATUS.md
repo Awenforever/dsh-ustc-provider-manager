@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | **0.6.27** |
+| 版本 | **0.6.28** |
 | 单测 | **202 / 202 通过** |
 | 提交 | 156 |
 | 远端 | `https://github.com/Awenforever/dsh-ustc-provider-manager`（`main` 与 tag 均已推送）|
@@ -44,10 +44,10 @@ pi-ai 拥有该路由（一个 provider id 只能有一个提供者），因此�
 
 ## 五、已知缺陷 / 风险（未修）
 
-1. adapter 模式（`edgeMode: false`）下端点路由仍会注册（已改为默认拒绝，路由仍在）；
-2. 边缘令牌明文存于共享凭据库 `.credentials.yaml`，ACL 允许同机同用户读取；
+1. ~~adapter 模式下端点路由仍注册~~ → **已在 0.6.6 修复**（`if (edgeMode)` 才注册），并有测试守护；
+2. 边缘令牌明文存于共享凭据库 `.credentials.yaml`，ACL 允许同机同用户读取（**宿主设计如此**，插件无法自加密而不引入新密钥）；
 3. 手工改 `.credentials.yaml` 后必须重启实例（凭据库启动时缓存）；已写入 README；
-4. `/state` 中 `provider`、`baseURL`、整份 `keys` 副本前端不读，每 8 秒重复传输；
+4. `/state` 中 `provider`、`baseURL`、整份 `keys` 副本前端不读，每 8 秒重复传输（**保留**：诊断时这是唯一的运行时快照）；
 5. `meta.sawEof` / `state.sawDone` / `key.burnRate` 生产代码零读取。
 
 ## 六、接手第一步
