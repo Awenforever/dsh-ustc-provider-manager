@@ -9,7 +9,7 @@
 | 版本 | **0.6.27** |
 | 单测 | **202 / 202 通过** |
 | 提交 | 156 |
-| tag | `v0.6.19`、`v0.6.20`、`v0.6.27`（annotated，**本地**；仓库无 remote）|
+| 远端 | `https://github.com/Awenforever/dsh-ustc-provider-manager`（`main` 与 tag 均已推送）|
 | 产物 | `dsh-ustc-provider-manager-0.6.27.tgz` 88680 B，SHA-256 `CD7C16AE…E3005630` |
 | 发布门 | `node scripts/preflight-release.mjs` exit 0 |
 | 额度卡 | 1.3.36（62/62），tag `v1.3.35` 已推 `origin` |
@@ -40,7 +40,7 @@ pi-ai 拥有该路由（一个 provider id 只能有一个提供者），因此�
 - ~~`anotherKeyAvailable` 修复（0.6.20）只有单测~~ → **已于真宿主复验**（k1 500 → k2 401 → k1 200，`status=200 hasRecovered=True`）；
 - 额度墙路径只有单元级验证（`exhaustionError`），**未用真实额度插件做端到端**；
 - 桌面窗口视觉验收只做过设置面板截面（自建实例），未在用户桌面实例上看过；
-- `desktop` profile 的默认模型**从未改动**（按用户要求需另行批准）。
+- `desktop` profile 的默认模型**从未改动**；用户在 2026-11-28 明确选择「先不切，我自己再观察」，因此保持 `ustc-wjh` 直连。
 
 ## 五、已知缺陷 / 风险（未修）
 

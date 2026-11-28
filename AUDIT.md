@@ -2835,3 +2835,19 @@ D 与 E 是此前从未覆盖的转换：模式回退与令牌轮换都符合预
 B 阶段的「切 `desktop` 默认模型」——用户明确选择**「先不切，我自己再观察」**。
 因此 `desktop` 保持 `ustc-wjh` 直连，号池仍可在「设置-模型」里手动选到。
 按目标要求，这一步本就以用户批准为前提；用户已作决定，我不再追问。
+
+### 收口：发布完成 + 用户决定（第 69 轮）
+
+| 项 | 结果 |
+|---|---|
+| 仓库 | `https://github.com/Awenforever/dsh-ustc-provider-manager`（public）|
+| `main` | 本地 `3faa7af` = `origin/main` `3faa7af` |
+| tag | `v0.6.19`、`v0.6.20`、`v0.6.27` 均已推送 |
+| Release | `v0.6.27` + 产物 `dsh-ustc-provider-manager-0.6.27.tgz` |
+
+推送过程：https 连续两次被重置（`Empty reply` / `Connection was reset`），改走 SSH 成功。
+remote 已改用 `git@github.com:Awenforever/dsh-ustc-provider-manager.git`。
+
+#### 用户对最后一步的决定
+
+「切 `desktop` 默认模型」——用户选择**先不切**。`desktop` 保持 `ustc-wjh`，号池可在设置里手动选。
