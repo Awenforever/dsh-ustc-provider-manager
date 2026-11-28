@@ -2835,3 +2835,38 @@ test('an echoed Authorization header cannot come back encoded', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('a config write error cannot quote the secret back', async (t) => {
+  // Round 54: persistKeys returned the config editor's raw message, and /key + /import put it
+  // in the response. That message can quote the row it failed to write, secret included.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const SECRET = 'sk-WRITEFAIL-' + Math.random().toString(36).slice(2, 10)
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-wf': { displayName: 'wf', baseURL: 'https://wf.test/', apiKeyEnv: 'USTC_WF_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_WF_API_KEY', SECRET)
+  const realEdit = ctx.configEditor.edit
+  ctx.configEditor.edit = async () => { throw new Error('write failed for ' + SECRET) }
+  try {
+    apply(ctx, { keys: [], managed: true })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const call = (routePath, url, body) => new Promise((resolve) => {
+      const route = ctx.routes.get(routePath)
+      assert.ok(route, 'route must exist: ' + routePath)
+      const out = []
+      route.handler({ method: 'POST', url, headers: { host: '127.0.0.1:1', 'content-type': 'application/json', 'x-dsh-pool-write': '1' },
+        socket: { remoteAddress: '127.0.0.1' }, on(event, handler) { if (event === 'data') handler(Buffer.from(JSON.stringify(body))); if (event === 'end') handler() } },
+      { writeHead() {}, write(chunk) { out.push(String(chunk)) }, end(chunk) { if (chunk) out.push(String(chunk)); resolve(out.join('')) }, on() {} })
+    })
+    const imported = await call('/plugins/dsh-ustc-provider-manager/import', '/plugins/dsh-ustc-provider-manager/import', {})
+    const wrote = await call('/plugins/dsh-ustc-provider-manager/key', '/plugins/dsh-ustc-provider-manager/key?id=wf', { enabled: true })
+    for (const [name, body] of [['import', imported], ['key', wrote]]) {
+      assert.equal(body.includes(SECRET), false, 'the ' + name + ' response must not quote the secret: ' + body.slice(0, 200))
+    }
+  } finally {
+    ctx.configEditor.edit = realEdit
+  }
+})

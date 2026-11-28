@@ -1445,7 +1445,9 @@ export function apply(ctx, config = {}) {
       })
       return { ok: true, next: written }
     } catch (error) {
-      const message = String(error && error.message || error)
+      // A config editor error can quote the very row being written, so it is untrusted text
+      // and goes through the same redaction as everything else that leaves this plugin.
+      const message = scrub(String(error && error.message || error))
       // dsh-config-editor refuses to write an entry that a higher layer overrides; the
       // user needs to know which layer to move the config to.
       if (/overrid/i.test(message)) return { ok: false, reason: 'config-overridden: ' + message.slice(0, 180) }

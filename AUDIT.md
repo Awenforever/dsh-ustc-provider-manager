@@ -2666,3 +2666,33 @@ Error: Expected YAML collection at records. Remaining path: client-connection/br
 我先写了一个探针、找到一条、就准备收工——**审计补出了 4 条我没想到的**，
 其中 C02（编码回显）正是「我以为 scrub 已经覆盖」的地方。
 **「我验证过」和「覆盖完整」是两件事**：单点自查容易把「我构造的那一种」当成全部。
+
+### 第五十五轮（矩阵穷举）：又 1 处泄漏，已修 v0.6.23
+
+按上轮计划，不再「想一个场景测一个」，改为**输出面 × 含密钥字段的矩阵**穷举：
+
+- 10 个场景：正常成功、401 明文回显、401 base64(Bearer) 回显、500 body 含 key、传输层异常、畸形 SSE、凭据 resolve 抛错、配置读失败、配置写失败、baseURL 带 userinfo；
+- 每个场景检查 6 个输出面：`/state`、`/keys`、`/import`、`/key` POST、`/key` DELETE、抛出的 `error.message`+`failure.message`；
+- 每个面用 6 种形态匹配：原文、`base64(secret)`、`base64(Bearer+secret)`、`base64url`、`Bearer …`、**前 12 字符前缀**。
+
+**结果：10 个场景中 9 个 clean，1 个泄漏。**
+
+#### 泄漏：`persistKeys` 的 catch 未脱敏
+
+```
+{"ok":false,"reason":"persist-failed: write failed for sk-cfgwrite-6dn74jvavl"}
+```
+
+`/import` 与 `/key` 都会把这段原文回给调用方。根因在 `persistKeys` 的 catch（约 1447–1453 行）：
+只有 `message.slice(...)`，没有 `scrub`。
+
+**注意**：我上一轮以为「已经把所有 reason 都过 scrub 了」——实际上我改的是**另一个同名模式的 return**，
+真正的 `persistKeys` catch 漏了。矩阵把它逼出来了；靠「想场景」永远发现不了。
+
+修复后矩阵 **10/10 全部 clean**。新增用例「配置写入错误不能把密钥带回来」，并验证判别性（撤回 scrub 即转红）。
+号池单测 195 → **196**。
+
+#### 方法上的收获
+
+矩阵的价值不在「测了 60 格」，而在于**它迫使我列出所有面**——一列出来就发现 `/key` 的 POST/DELETE 我从来没测过，
+而 `/import` 的错误路径也确实漏了。**穷举比灵感可靠。**
