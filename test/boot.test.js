@@ -2764,3 +2764,41 @@ test('a transient hiccup still gets a retry after a broken sibling key fails', a
     globalThis.fetch = realFetch
   }
 })
+
+test('a credential error never echoes the secret it failed to read', async (t) => {
+  // Round 54: a credential store that quotes the secret it failed to read put that secret in
+  // the /state event log. scrub() cannot help here — at that moment it has never seen the
+  // secret, and a key that does not start with "sk-" misses the generic pattern too.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const SECRET = 'TOPSECRET-abcdef1234567890'
+  const piAi = { entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-q1': { displayName: 'q1', baseURL: 'https://q.test/', apiKeyEnv: 'USTC_Q1_API_KEY' } } } }
+  const ctx = stubContext([piAi])
+  t.after(() => ctx.disposeAll())
+  // The store throws, quoting the value it could not read.
+  ctx.credentials.resolve = async () => { throw new Error('vault rejected ' + SECRET) }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+  try {
+    apply(ctx, { keys: [{ id: 'q1', label: 'q1', credential: 'USTC_Q1_API_KEY' }], managed: true })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const adapter = ctx.adapters.get('ustc-lb')
+    const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+    let failure = null
+    try {
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: 'x' }], maxTokens: 8, sessionId: 'leak-1' })) { /* drain */ }
+    } catch (error) { failure = error }
+    assert.ok(failure !== null, 'the request must fail when the store does')
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const state = await new Promise((resolve) => {
+      const out = []
+      stateRoute.handler({ method: 'GET', url: '/', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' } },
+        { writeHead() {}, end(text) { out.push(String(text)); resolve(out.join('')) }, on() {} })
+    })
+    const seen = [String(failure.message), String(failure.failure && failure.failure.message), state].join('|')
+    assert.equal(seen.includes(SECRET), false, 'the credential store message must not reach the caller or /state')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

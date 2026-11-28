@@ -467,7 +467,10 @@ export function apply(ctx, config = {}) {
         }
       } catch (error) {
         if (error instanceof UpstreamError) throw error
-        note({ kind: 'credential-error', ref, message: scrub(String(error && error.message || error)).slice(0, 160) })
+        // Do not echo the store's own message: it may quote the secret it failed to read, and
+        // at this moment scrub() does not know that secret yet. The kind plus the ref is the
+        // diagnostic; the raw text is not worth the leak.
+        note({ kind: 'credential-error', ref, reason: typeof error.name === 'string' ? scrub(error.name).slice(0, 40) : 'unknown' })
         throw new UpstreamError('credential store unavailable', { code: 'TRANSPORT' })
       }
     }
