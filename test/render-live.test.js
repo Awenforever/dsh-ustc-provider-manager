@@ -265,3 +265,41 @@ test('a migration says how far the abandoned key was from the wall', async () =>
     app.dispose()
   }
 })
+
+test('the availability line never overstates what the pool can do', async () => {
+  // A settings panel that says "2 把可用" while both keys are disabled or walled is worse
+  // than a blank panel: the user makes a decision on it.
+  const key = (id, over = {}) => Object.assign({ id, label: id, credential: 'USTC_POOL_' + id.toUpperCase() + '_API_KEY', enabled: true, state: { id, enabled: true, inflight: 0, concurrency: 8 } }, over)
+  const cases = [
+    { name: 'empty', keys: [], expect: [/还没有 Key/] },
+    { name: 'one-enabled', keys: [key('a1')], expect: [/1 把可用/] },
+    // The availability segment is "· N 把可用" or "· N/M 把可用"; anchor on the separator so
+    // "0/1 把可用" is not mistaken for a healthy "1 把可用".
+    { name: 'one-disabled', keys: [key('a1', { enabled: false })], expect: [/· 0\/1 把可用/], forbid: [/· 1 把可用/] },
+    { name: 'two-one-disabled', keys: [key('a1'), key('a2', { enabled: false })], expect: [/· 1\/2 把可用/], forbid: [/· 2 把可用/] },
+    // 'cooling' is a value hardBlock actually returns; 'quota' is not (walls are soft).
+    { name: 'all-walled', keys: [key('a1', { state: { id: 'a1', enabled: true, inflight: 0, concurrency: 8, hardBlocked: 'cooling', cooldownMs: 30_000, lastError: { code: 'RATE_LIMIT' } } })],
+      expect: [/· 0\/1 把可用/], forbid: [/· 1 把可用/] },
+    { name: 'budget-down', keys: [key('a1')], budgetPoll: { ok: false, reason: 'quota-404' }, expect: [/额度数据不可用/] },
+    { name: 'fuse-blocked', keys: [key('a1')], fuse: { stage: 'blocked', failures: 5, thresh: 5, retryAfterMs: 20_000, blocked: true }, expect: [/熔断中/] },
+    { name: 'degraded', keys: [key('a1')], admission: { degraded: true, reason: 'all-wall', tier: 2 }, expect: [/已降级服务/] },
+  ]
+  const problems = []
+  for (const item of cases) {
+    const state = Object.assign({ version: '0.6.25', budgetPoll: item.budgetPoll === undefined ? { ok: true, at: Date.now() } : item.budgetPoll },
+      item.fuse === undefined ? {} : { fuse: item.fuse }, item.admission === undefined ? {} : { admission: item.admission })
+    // /keys is a separate endpoint; the harness serves it from the top-level `keys`.
+    // The "read failed" banner only appears when the /keys request throws, which this
+    // harness cannot simulate; that path is left to the dedicated failure tests.
+    const app = mount({ state, keys: item.keys })
+    try {
+      await settle(app.runtime)
+      const shown = text(app.render()).join(' ')
+      for (const pattern of item.expect || []) if (!pattern.test(shown)) problems.push(item.name + ' missing ' + pattern + ' :: ' + shown.slice(0, 160))
+      for (const pattern of item.forbid || []) if (pattern.test(shown)) problems.push(item.name + ' shows ' + pattern + ' :: ' + shown.slice(0, 160))
+    } finally {
+      app.dispose()
+    }
+  }
+  assert.deepEqual(problems, [], 'misleading panels: ' + problems.join(' | '))
+})
