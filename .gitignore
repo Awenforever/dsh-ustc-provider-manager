@@ -3,5 +3,4 @@ node_modules/
 .DS_Store
 *.bak-*
 # local scratch, not part of the shipped plugin
-STATUS.md
 poolcheck.mjs
