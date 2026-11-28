@@ -2815,3 +2815,23 @@ D 与 E 是此前从未覆盖的转换：模式回退与令牌轮换都符合预
 
 需要说明的是：这三轮的方法彼此独立（生命周期 / 渲染 / 算法不变量），不是在同一处反复检查。
 而且本轮之前的两轮各抓到过真问题（矩阵覆盖不全），说明这套方法确实有分辨力，不是「审不出东西」。
+
+### 发布：仓库已创建并推送（第 69 轮）
+
+按用户指示（"你自己创建、自己推"）用已登录的 `gh`（账号 `Awenforever`，含 `repo` 权限）创建仓库并发布：
+
+| 项 | 值 |
+|---|---|
+| 仓库 | `https://github.com/Awenforever/dsh-ustc-provider-manager`（public）|
+| 分支 | `main` 已推送，跟踪 `origin/main` |
+| tag | `v0.6.19`、`v0.6.20`、`v0.6.27` 均已推送 |
+| Release | `v0.6.27`，附产物 `dsh-ustc-provider-manager-0.6.27.tgz` |
+| Release URL | `https://github.com/Awenforever/dsh-ustc-provider-manager/releases/tag/v0.6.27` |
+
+此前 RELEASE.md 里写的「无 remote、仅本地 tag」已更新为实际发布地址。
+
+#### 用户决定的最后一步
+
+B 阶段的「切 `desktop` 默认模型」——用户明确选择**「先不切，我自己再观察」**。
+因此 `desktop` 保持 `ustc-wjh` 直连，号池仍可在「设置-模型」里手动选到。
+按目标要求，这一步本就以用户批准为前提；用户已作决定，我不再追问。

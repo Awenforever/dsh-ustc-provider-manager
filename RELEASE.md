@@ -90,7 +90,7 @@ other credential DSH stores). `edgeMode: false` keeps the old adapter path for o
 |---|---|---|---|
 | `dsh-ustc-provider-manager-0.6.19.tgz` | 87774 | `3579B4808859338C96273F4FF00F5A1E4EEFD33C063B25E3F3329913D2825C78` | `v0.6.19` |
 
-Local tag only: this repository still has no git remote, so nothing was pushed.
+Published: `https://github.com/Awenforever/dsh-ustc-provider-manager/releases/tag/v0.6.19`
 
 Verify with `Get-FileHash -Algorithm SHA256` before installing. The package is 14 files /
 297928 bytes unpacked; `node scripts/preflight-release.mjs` exits 0 on the tagged commit.
@@ -115,5 +115,5 @@ Audit stop condition (three consecutive rounds with no high-severity finding) wa
 rounds 56, 57 and 58. The three rounds used independent methods: configuration lifecycle,
 panel rendering, and randomised invariants over the admission algorithm.
 
-Local tag only: this repository has no git remote, so nothing was pushed and no GitHub
-release exists. Verify with `Get-FileHash -Algorithm SHA256` before installing.
+Published: `https://github.com/Awenforever/dsh-ustc-provider-manager/releases/tag/v0.6.27`
+release. Verify with `Get-FileHash -Algorithm SHA256` before installing.
