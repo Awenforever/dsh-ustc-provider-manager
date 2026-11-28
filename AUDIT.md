@@ -2532,3 +2532,30 @@ n1(500) → n2(401) → 回来重试 n1 → 200 + finish=stop   ✅
 我原本想在**真实 DSH 主机**上验证这条修复，但自建实例启动卡在「Plugins waiting for services (6)」
 （`connection` / `fileUploads` 缺失），未能提供 URL。该现象与此前记录的 carrier 启动问题一致，本轮未深究。
 因此这条修复的验证层级是「真 socket + 真 adapter」，**不是「真宿主」**。
+
+### 0.6.20 修复：**真宿主验证通过**（第五十二轮高危结案）
+
+上一轮我把「自建实例启动失败」当成 carrier 问题绕过了。本轮查明：**是我自己的夹具错了**——
+我写的 `.credentials.yaml` 把 `records:` 留空（YAML null），宿主报：
+
+```
+StartupError: dsh: startup failed: 1 required plugin did not activate
+Error: Expected YAML collection at records. Remaining path: client-connection/browser-session
+```
+
+改成 `records: {}` 后实例正常启动（`http://127.0.0.1:30713`）。**不是产品缺陷，是我的测试数据不合格。**
+
+#### 真宿主实测（0.6.20，两把 key，mock 上游）
+
+```
+场景：k1 首次 500 → k2 恒 401 → k1 再次请求 200
+结果：status=200  hasRecovered=True  hasError=False  hasStop=True
+```
+
+即第 52 轮那条「瞬时 500 + 坏 key = 本可成功却失败」在高危在**真实宿主**上确认已修复。
+验证层级从「真 socket + 真 adapter」提升到「**真宿主 + 真 edge + 真 HTTP 上游**」。
+
+#### 教训
+
+我把「实例起不来」归因为已知 carrier 问题，没有读启动日志。读一眼就发现是我自己的 YAML 写错。
+**「已知问题」是最容易掩盖新原因的借口**——上次我也因同样心态在别处多绕了几轮。
