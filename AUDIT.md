@@ -2577,3 +2577,30 @@ Error: Expected YAML collection at records. Remaining path: client-connection/br
 自建实例启动失败的真实原因是我写的 `.credentials.yaml` 中 `records:` 为空；
 正确写法是 `records: {}`。这条已作为「夹具配方」写进 `STATUS.md` 与审计任务书，
 避免后续审计重复踩坑（我为此浪费了一轮）。
+
+### 第五十三轮 audit53-concurrency（0 高危）—— 真机并发保护 4/4 成立
+
+真机夹具（`%TEMP%\audit53\home`，装 0.6.20 tgz，3 把 key 指向本地 mock：120ms / 慢 key 3000ms，真 `dsh web` edge）：
+
+| 检查 | 结果 |
+|---|---|
+| ①a 默认 concurrency=8，6 并发 | 6/6 成功；mock 端每 key 峰值并发 **2**（≤8），`/state` 报 `concurrency=8` |
+| ①b 调到 concurrency=1 后 6 并发 | 6/6 成功；mock 每 key 峰值 **1/1/1**，`/state` inflight 峰值 1/1/1，分两波完成（0.66s / 1.90s）|
+| ② 同会话 id 并发 3 | 落 k1/k3/k2（借用打散，非串行），各约 135ms；之后第 4 个回绑定 k1（**粘性保留**）|
+| ③ 一把 key 慢 3s，6 并发 | 6/6 成功，整批 **3.19s**；快 key 的 4 个请求 189–313ms；慢 key 两个并行各 3003/3004ms（**未放大整批**，串行会 ≥6s）|
+| ④ 在途删 key | `DELETE /key?id=k2` → 200；**在途请求仍 200 + finish=stop + 完整内容**（2554ms），k2 移出池，后续落 k3 |
+
+**第五十三轮判定：0 个高危 -> 连续无高危 1/3**
+
+#### 审计自身造成的一次副作用（需处理）
+
+审计**误用了 PowerShell 只读自动变量 `$home`**，导致一次 `dump-config` 的 `DSH_HOME` 指向 `C:\Users\king_`，留下：
+
+- `C:\Users\king_\dump.txt`（95472 B，2026-11-28 15:06 本地时间）
+- `C:\Users\king_\profiles\web\cordis.yml`（223 B，同一时刻）
+
+核实结果：**真实 `~/.dsh` 未被写入**（mtime 仍为 2026-11-27 14:32:20），损害限于上述两个意料之外的路径。
+这两个路径**不在删除白名单内**，我未执行任何删除，等用户授权。
+
+这已是同类问题第 N 次出现（`$home` 是 2026-11-12 数据丢失事故的根因类别）。
+我在给子 agent 的任务书里每次都写了「不用 `$home`」，仍然发生——说明**光靠提醒不够**。
