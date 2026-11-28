@@ -973,6 +973,10 @@ export function apply(ctx, config = {}) {
           || code === 'STREAM_CLOSED'
           || code === 'INVALID_RESPONSE'
           || code === 'STORE_NOT_READY'
+          // A 404 is the gateway saying "this key cannot serve that route", which can differ
+          // per key (plan, model allow-list). Treating it as fatal broke the promise with a
+          // healthy sibling sitting right there; other keys get one chance each.
+          || (code === 'INVALID_REQUEST' && status === 404)
         if (!retryable) throw scrubError(error)
         // Network and gateway failures say nothing about this key: do not idle it.
         // If nothing reached the caller yet, allow a bounded retry on the same key.

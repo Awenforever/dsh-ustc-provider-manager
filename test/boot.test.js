@@ -2870,3 +2870,47 @@ test('a config write error cannot quote the secret back', async (t) => {
     ctx.configEditor.edit = realEdit
   }
 })
+
+test('a 404 on one key does not fail the request while another key works', async (t) => {
+  // Round 55 matrix: every other failure switched keys, but 404 was classified fatal and
+  // aborted the request with a healthy sibling available. A key's plan can lack a model, so
+  // 404 is key-scoped: try the others, and only then report INVALID_REQUEST.
+  const { apply: applyRaw } = await import('../index.js')
+  const apply = (ctx, config = {}) => applyRaw(ctx, { edgeMode: false, ...config })
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: {
+      'ustc-n4a': { displayName: 'n4a', baseURL: 'https://n4.test/', apiKeyEnv: 'USTC_N4A_API_KEY' },
+      'ustc-n4b': { displayName: 'n4b', baseURL: 'https://n4.test/', apiKeyEnv: 'USTC_N4B_API_KEY' },
+    } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_N4A_API_KEY', 'sk-n4a')
+  ctx.credentials.set('USTC_N4B_API_KEY', 'sk-n4b')
+  const realFetch = globalThis.fetch
+  const limited = 'sk-n4a'
+  globalThis.fetch = async (_url, init) => {
+    const auth = String((init && init.headers && init.headers.authorization) || '')
+    if (auth.includes(limited)) return new Response('model not found', { status: 404 })
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    apply(ctx, { keys: [
+      { id: 'n4a', label: 'n4a', credential: 'USTC_N4A_API_KEY' },
+      { id: 'n4b', label: 'n4b', credential: 'USTC_N4B_API_KEY' },
+    ], managed: true, queueTimeoutMs: 300 })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const prepared = await ctx.adapters.get('ustc-lb').prepareCall('ustc-lb', 'deepseek-flash')
+    let text = ''
+    let failure = null
+    try {
+      for await (const chunk of prepared.stream({ messages: [{ role: 'user', content: 'x' }], maxTokens: 8, sessionId: 'n4' })) {
+        if (chunk.type === 'text-delta') text += chunk.text || ''
+      }
+    } catch (error) { failure = error }
+    assert.equal(failure, null, 'a 404 on one key must not fail the request: ' + (failure && failure.code))
+    assert.equal(text, 'ok', 'the working key must serve, got ' + JSON.stringify(text))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
