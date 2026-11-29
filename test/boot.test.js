@@ -2964,3 +2964,28 @@ test('without a web server the pool falls back to the adapter instead of hanging
   // No web server means no edge endpoint: registering one would leave a provider row pointing nowhere.
   assert.equal(ctx.routes.size, 0, 'no HTTP route may be registered without a web server: ' + [...ctx.routes.keys()].join(','))
 })
+
+test('the pool row points at loopback and declares model metadata', async (t) => {
+  // Two defects seen on a real host: the row used the bind address (tailnet IP), which the
+  // edge guard refuses; and an existing id/name-only row was copied verbatim, so effort and
+  // the token limits were missing.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  // the stub's getOrigin returns a LAN address on purpose
+  ctx.credentials.set('USTC_POOL_L1_API_KEY', 'sk-l1')
+  applyRaw(ctx, { keys: [{ id: 'l1', label: 'l1', credential: 'USTC_POOL_L1_API_KEY' }], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  const providers = (rows[0].entry.options.config && rows[0].entry.options.config.providers) || rows[0].override.providers || {}
+  const row = providers['ustc-lb']
+  assert.ok(row, 'the pool row must be written: ' + JSON.stringify(Object.keys(providers)))
+  assert.match(row.baseURL, /^http:\/\/127\.0\.0\.1:\d+\/plugins\/dsh-ustc-provider-manager\/v1$/, 'baseURL must be loopback: ' + row.baseURL)
+  for (const model of row.models) {
+    assert.equal(typeof model.contextWindow, 'number', model.id + ' needs contextWindow')
+    assert.equal(typeof model.maxTokens, 'number', model.id + ' needs maxTokens')
+    assert.ok(Array.isArray(model.input), model.id + ' needs input')
+    assert.ok(model.reasoningEfforts && Object.keys(model.reasoningEfforts).length > 0, model.id + ' needs reasoning levels')
+  }
+})

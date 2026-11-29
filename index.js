@@ -1129,18 +1129,11 @@ export function apply(ctx, config = {}) {
     if (!web) return null
     const port = web.port ?? web.listenPort ?? web.server?.address?.()?.port
     if (!Number.isFinite(port)) return null
-    let origin = null
-    if (typeof web.getOrigin === 'function') {
-      try {
-        const value = web.getOrigin()
-        if (typeof value === 'string' && value !== '') origin = value.replace(/\/$/, '')
-      } catch { /* fall through to loopback */ }
-    }
-    if (origin === null) {
-      const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
-      origin = protocol + '://127.0.0.1:' + port
-    }
-    return origin + ROUTE + '/v1'
+    // Loopback only. The caller is this same process, and acceptEdgeToken() refuses a
+    // non-loopback peer — a row pointing at the bind address (a tailnet/LAN IP) would be
+    // rejected by our own guard.
+    const protocol = typeof web.protocol === 'string' ? web.protocol.replace(/:$/, '') : 'http'
+    return protocol + '://127.0.0.1:' + port + ROUTE + '/v1'
   }
 
   /**
@@ -1649,18 +1642,23 @@ function desiredProviderRow(existing, action) {
     return { remove: false, skip: 'provider-route-owned-by-user', row: null }
   }
   const base = existing && typeof existing === 'object' ? existing : {}
-  const models = Array.isArray(base.models) && base.models.length > 0
+  const EFFORTS = { low: 'low', medium: 'medium', high: 'high' }
+  const declared = Array.isArray(base.models) && base.models.length > 0
     ? base.models
-    : CATALOG.map((model) => ({
-      id: model.id,
-      name: model.name,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      input: Array.isArray(model.input) ? model.input : ['text'],
-      reasoningEfforts: model.reasoningEfforts !== undefined
-        ? model.reasoningEfforts
-        : { low: 'low', medium: 'medium', high: 'high' },
-    }))
+    : CATALOG.map((model) => ({ id: model.id, name: model.name }))
+  // A row written by an older version carries only id/name, and pi-ai falls back to its own
+  // defaults for the rest — which is why effort was not selectable. Fill every field, keeping
+  // whatever the user already set.
+  const models = declared.map((model) => {
+    const known = CATALOG.find((entry) => entry && entry.id === model.id) || CATALOG[0]
+    return Object.assign({}, model, {
+      name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id,
+      contextWindow: Number.isFinite(model.contextWindow) ? model.contextWindow : known.contextWindow,
+      maxTokens: Number.isFinite(model.maxTokens) ? model.maxTokens : known.maxTokens,
+      input: Array.isArray(model.input) ? model.input : (Array.isArray(known.input) ? known.input : ['text']),
+      reasoningEfforts: model.reasoningEfforts !== undefined ? model.reasoningEfforts : EFFORTS,
+    })
+  })
   // Preserve anything else the row carries (headers, compat flags, pricing); this pool
   // only owns the routing fields it needs to set.
   return {

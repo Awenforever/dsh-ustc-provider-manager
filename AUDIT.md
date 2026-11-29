@@ -2898,3 +2898,16 @@ remote 已改用 `git@github.com:Awenforever/dsh-ustc-provider-manager.git`。
 
 **过程事故（记下来防复发）**：用 PowerShell `Set-Content -NoNewline` 改 client.js 截断了中文字符（`无效字符`），package.json 也被写出 BOM；
 均从 git 恢复后改用 Node 的 `fs` 写文件。**改这两个文件不要再用 PowerShell 文本管道。**
+
+### 0.6.34：VM 上抓到的两个真缺陷（2026-11-29）
+
+在 VM 的 `ux-check` profile 上实跑 0.6.33 后检查写出的 provider 行，发现：
+
+| 缺陷 | 现象 | 修法 |
+|---|---|---|
+| baseURL 指向绑定地址 | `http://100.108.63.25:47800/...`；而 `acceptEdgeToken()` 只接受 loopback 来源，指向 tailnet 的调用会被自己拒 | `edgeBaseURL()` 固定用 `http://127.0.0.1:<port>` |
+| 模型元数据丢失 | 已有行只有 `id`/`name`，代码原样复制 `base.models`，导致 `contextWindow/maxTokens/input/reasoningEfforts` 全缺 → effort 仍不可选 | 按 CATALOG 补齐每个字段，保留用户已设的值 |
+
+新增回归测试「the pool row points at loopback and declares model metadata」（stub 的 `getOrigin()` 故意返回 LAN 地址）。单测 203 → **204**。
+
+**教训**：0.6.30 声称「字段已补」，但只在新行上生效；已存在的旧行会走 `base.models` 分支，字段根本写不进去。**单元测试覆盖不到「升级已存在的行」这条路径，只有真机实跑才暴露。**
