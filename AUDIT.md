@@ -2922,3 +2922,19 @@ remote 已改用 `git@github.com:Awenforever/dsh-ustc-provider-manager.git`。
 
 **这一条是整轮的教训**：同一段逻辑在「新建」和「升级」两条路径上行为不同，
 而我只测了新建。真机上已有的行不会走新建分支——这正是「界面上有字段、effort 仍选不了」的根因。
+
+### 0.6.36：webServer 必须等，不能探测（2026-11-29）
+
+把 `inject` 从 `[webServer, llm]` 改成 `[llm]` + `ctx.get("webServer")` 探测后，插件会在 HTTP 服务**发布之前**激活：
+apply 时把 `edgeActive` 判成 false，走 adapter 分支，edge 路由**永不注册**；之后 webServer 出现也没有补注册逻辑。
+现象：进程正常、端口在听、`/state` 恒 404、号池行不写。在 valentines 上实测复现。
+
+结论：**webServer 必须作为必需注入**；headless 环境（无 HTTP 服务）无法承载 edge，这是可接受限制，已写入 STATUS。
+
+#### 同日真机验证（valentines）
+
+`pool-test` profile 上写出正确的行：
+`baseURL: http://127.0.0.1:<port>/...`、`contextWindow: 1000000`、`maxTokens: 8192`、`input: [text]`、`reasoningEfforts: {low,medium,high}`。
+这是 0.6.34/0.6.35 的修复第一次在真机被证实。
+
+环境限制：valentines 连不上 `api.llm.ustc.edu.cn:443`（npm 可达），因此只能做界面/配置测试，不能跑真实 key 流量。
