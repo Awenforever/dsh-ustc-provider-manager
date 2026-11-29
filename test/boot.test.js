@@ -2946,3 +2946,21 @@ test('switching to adapter mode registers an adapter and keeps per-key rows', as
   const providers = (rows[0].entry.options.config && rows[0].entry.options.config.providers) || rows[0].override.providers || {}
   assert.ok(Object.keys(providers).includes('ustc-d1'), 'adapter mode advertises one row per key: ' + JSON.stringify(Object.keys(providers)))
 })
+
+test('without a web server the pool falls back to the adapter instead of hanging', async (t) => {
+  // A headless profile has no HTTP server. Requiring webServer left the plugin pending forever
+  // and every request failed with NO_ADAPTER.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  const realGet = ctx.get.bind(ctx)
+  ctx.get = (name) => (name === 'webServer' ? undefined : realGet(name))
+  ctx.credentials.set('USTC_POOL_W1_API_KEY', 'sk-w1')
+  applyRaw(ctx, { keys: [{ id: 'w1', label: 'w1', credential: 'USTC_POOL_W1_API_KEY' }], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  assert.equal(ctx.adapters.has('ustc-lb'), true, 'adapter must be registered without a web server')
+  // No web server means no edge endpoint: registering one would leave a provider row pointing nowhere.
+  assert.equal(ctx.routes.size, 0, 'no HTTP route may be registered without a web server: ' + [...ctx.routes.keys()].join(','))
+})

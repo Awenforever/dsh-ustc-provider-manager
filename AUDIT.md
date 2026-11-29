@@ -2862,3 +2862,39 @@ remote 已改用 `git@github.com:Awenforever/dsh-ustc-provider-manager.git`。
 | 读取失败横幅覆盖缺口 | 尝试给渲染 harness 加「`/keys` 失败」能力，两次均未成功；**撤回试验**，如实记为「只有代码走读、无行为测试」 |
 
 号池 bump 到 **0.6.28**（仅文档修正 + 版本号，无行为变更）。
+
+### 字段是否真起作用（用户质询，2026-11-29）
+
+用真实 dsh-llm-pi-ai 模块（从 app.asar 解出）构造 adapter，对 mock 上游发起请求，逐项验证：
+
+| 字段 | 结论 | 证据 |
+|---|---|---|
+| contextWindow | 生效 | resolveModel() 返回 {"contextWindow":1000000} |
+| input | 生效（硬闸门） | 声明 ["text"] → model does not support image input；改 ["text","image"] → 通过能力检查 |
+| reasoningEfforts | 生效 | 返回三档 low/medium/high，带显示名；pi-ai 用 options.reasoningEffort 解析后才 dispatch |
+| maxTokens | 代码路径确认 | pi-ai streamSimple(..., { maxTokens: options.maxTokens }) 逐层传入；未抓到最终字节 |
+
+此前 0.6.29 及更早：生成的模型条目写 reasoningEfforts: false，等于声明「不支持推理档位」——effort 因此不可选。0.6.30 改为声明 {low,medium,high}。
+
+新发现（未修）：edge 模式依赖 webServer；--profile headless 下插件停在 pending (waiting for service: webServer)，请求报 NO_ADAPTER。桌面/Web profile 不受影响。
+
+### 0.6.31–0.6.33：headless 降级 + 真实字节验证（2026-11-29）
+
+**缺陷**：`inject = [webServer, llm]` 把 webServer 当必需依赖；headless profile 无 HTTP 服务，插件永久 `pending`，请求报 `NO_ADAPTER`。
+
+**修复**（三次迭代，每次都由测试/实跑推翻前一次）：
+1. `inject` 改数组只列 `llm`；`webServer` 用 `ctx.get()` 探测（该 cordis 版本的 `{required,optional}` 对象写法不被接受，实测报 `waiting for services: required, optional`）。
+2. 18 处 `ctx.webServer.register` 改走 `webServer()` 访问器：无服务时返回惰性桩，避免 apply 抛错。
+3. `resolveApiKey` 在凭据服务未发布时最多等 8s，而不是立即失败。
+
+**实测（本机 e2e，mock 上游）**：
+- 修复前：`pending (waiting for service: webServer)` → `NO_ADAPTER`
+- 修复后：adapter 已注册并服务请求；失败点变为宿主侧 `STORE_NOT_READY`（CLI profile 凭据服务未发布），**不再是我们的挂起**。
+
+**edge 真实字节（0.6.30，web profile + mock 上游）**：
+- `/state.lastRequest` = `{model:"deepseek-flash", maxTokens:12345, reasoningEffort:"high", hasImage:false}`
+- mock 收到 = `{"model":"deepseek-flash","max_tokens":12345,"reasoning_effort":"high","stream":true}`
+- 结论：edge 逐字透传，但**pi-ai 自己那一跳仍未字节级验证**（探针卡在宿主 `prepareHeaders` stub）。
+
+**过程事故（记下来防复发）**：用 PowerShell `Set-Content -NoNewline` 改 client.js 截断了中文字符（`无效字符`），package.json 也被写出 BOM；
+均从 git 恢复后改用 Node 的 `fs` 写文件。**改这两个文件不要再用 PowerShell 文本管道。**

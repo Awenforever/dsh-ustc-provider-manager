@@ -80,7 +80,9 @@ const EFFORTS = [
   { id: 'max', name: 'max' },
 ]
 
-export const inject = ['webServer', 'llm']
+// Only `llm` is required: this cordis version suspends on anything noisy listed here, and a
+// headless profile has no web server at all. webServer is probed with ctx.get() instead.
+export const inject = ['llm']
 
 const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
 
@@ -239,6 +241,18 @@ export function apply(ctx, config = {}) {
   // the default now that the token mints itself; `edgeMode: false` keeps the old adapter
   // path for one release as an escape hatch.
   const edgeMode = config.edgeMode !== false
+  // The edge is the plugin's own HTTP endpoint. Without a web server there is nothing to
+  // register, and a provider row pointing at a dead URL is worse than the adapter route —
+  // so degrade to adapter mode and record why, instead of hanging in "pending".
+  const edgeServed = () => {
+    const web = ctx.get('webServer')
+    return web !== undefined && web !== null
+  }
+  // Every route registration goes through this: in a headless profile the service is absent,
+  // and a bare ctx.webServer.register would throw during apply and take the plugin down.
+  const inertWebServer = { register() { return () => {} }, getOrigin() { return undefined } }
+  const webServer = () => (edgeServed() ? ctx.webServer : inertWebServer)
+  let edgeActive = edgeMode
   // Set by syncEdgeRow once the token is settled; the route compares against this.
   let edgeTokenValue = null
   const edgeToken = typeof config.edgeToken === 'string' && config.edgeToken.length >= 16
@@ -388,6 +402,7 @@ export function apply(ctx, config = {}) {
 
   let budgetPolling = true
 
+  let lastRequest = null
   const log = []
   const note = (entry) => {
     log.push({ at: Date.now(), ...entry })
@@ -423,11 +438,17 @@ export function apply(ctx, config = {}) {
 
   async function resolveApiKey(ref, signal) {
     if (typeof ref !== 'string' || ref === '') return undefined
-    const credentials = ctx.get('credentials')
+    let credentials = ctx.get('credentials')
     if (credentials === undefined || credentials === null) {
       // The service is published seconds after start-up. Treating that window as "the key
       // has no credential" rests the key for a minute while the credential is in fact fine.
-      throw new UpstreamError('credential store is not ready yet', { code: 'STORE_NOT_READY' })
+      for (let attempt = 0; attempt < 32 && (credentials === undefined || credentials === null); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        credentials = ctx.get('credentials')
+      }
+      if (credentials === undefined || credentials === null) {
+        throw new UpstreamError('credential store is not ready yet', { code: 'STORE_NOT_READY' })
+      }
     }
     if (typeof credentials.resolve === 'function') {
       try {
@@ -1630,7 +1651,16 @@ function desiredProviderRow(existing, action) {
   const base = existing && typeof existing === 'object' ? existing : {}
   const models = Array.isArray(base.models) && base.models.length > 0
     ? base.models
-    : CATALOG.map((model) => ({ id: model.id, name: model.name }))
+    : CATALOG.map((model) => ({
+      id: model.id,
+      name: model.name,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      input: Array.isArray(model.input) ? model.input : ['text'],
+      reasoningEfforts: model.reasoningEfforts !== undefined
+        ? model.reasoningEfforts
+        : { low: 'low', medium: 'medium', high: 'high' },
+    }))
   // Preserve anything else the row carries (headers, compat flags, pricing); this pool
   // only owns the routing fields it needs to set.
   return {
@@ -1644,6 +1674,11 @@ function desiredProviderRow(existing, action) {
         : (typeof base.baseURL === 'string' && base.baseURL !== '' ? base.baseURL : baseURL),
       apiKeyEnv: action.ref,
       models,
+      // Provider-level defaults: the settings page shows these for any model that does not
+      // override them, and the runtime falls back to them when building a request.
+      defaultContextWindow: typeof base.defaultContextWindow === 'number' ? base.defaultContextWindow : CATALOG[0].contextWindow,
+      defaultMaxTokens: typeof base.defaultMaxTokens === 'number' ? base.defaultMaxTokens : CATALOG[0].maxTokens,
+      defaultInput: Array.isArray(base.defaultInput) ? base.defaultInput : ['text'],
     }),
   }
 }
@@ -1701,7 +1736,20 @@ async function withdrawKeyRows(shouldStop) {
  * to the edge and the pool picks the key behind it. `apiKeyEnv` names a credential this
  * plugin writes itself, so another local process cannot spend the pool without it.
  */
-async function syncEdgeRow({ edgeBaseURL, token }) {
+/** syncEdgeRow plus a note: a skipped or refused row write must never be silent. */
+  async function syncEdgeRowReporting() {
+    try {
+      const result = await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken })
+      if (result && result.ok === false) note({ kind: 'edge-row-failed', reason: String(result.reason || 'unknown').slice(0, 120) })
+      else if (result && result.unchanged === true) note({ kind: 'edge-row-unchanged' })
+      return result
+    } catch (error) {
+      note({ kind: 'edge-row-failed', reason: String(error && error.message || error).slice(0, 120) })
+      return { ok: false, reason: 'threw' }
+    }
+  }
+
+  async function syncEdgeRow({ edgeBaseURL, token }) {
   const editor = ctx.get('configEditor')
   const credentials = ctx.get('credentials')
   // The credentials service may not be published yet on a cold start; wait for it rather
@@ -2044,6 +2092,10 @@ async function syncProviderRow(action) {
     // rejects a duplicate provider id for the whole group and pi-ai would lose its routes.
     let registration = null
     let cancelled = false
+    if (edgeMode && !edgeServed()) {
+      edgeActive = false
+      note({ kind: 'edge-unavailable', reason: 'no-webServer-adapter-fallback' })
+    }
     let settled = false
     // Fast path: when the editor is already up and nothing collides, register now so the
     // adapter exists synchronously for callers (and for the host's own bookkeeping).
@@ -2051,7 +2103,7 @@ async function syncProviderRow(action) {
     if (editorNow !== undefined && editorNow !== null && reservedRowsPresent().length === 0) {
       settled = true
       try {
-        if (!edgeMode) {
+        if (!edgeActive) {
           registration = ctx.llm.registerAdapter([PROVIDER], adapter)
           note({ kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
         } else note({ kind: 'edge-mode', provider: PROVIDER })
@@ -2064,10 +2116,8 @@ async function syncProviderRow(action) {
     void (async () => {
       // Serial: both need the config editor's file lock, and a 4-8s edit makes a same-tick
       // start fail silently on one side.
-      if (edgeMode) {
-        await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
-          note({ kind: 'edge-row-failed', reason: scrub(String(error && error.message || error)).slice(0, 120) })
-        })
+      if (edgeActive) {
+        await syncEdgeRowReporting()
         await withdrawKeyRows(() => cancelled).catch(() => { /* migration is best effort */ })
       } else {
         await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
@@ -2125,30 +2175,26 @@ async function syncProviderRow(action) {
         }
       }
       if (cancelled) return
-      if (edgeMode && edgeTokenValue === null) {
-        await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
-          note({ kind: 'edge-row-failed', reason: scrub(String(error && error.message || error)).slice(0, 120) })
-        })
+      if (edgeActive && edgeTokenValue === null) {
+        await syncEdgeRowReporting()
       }
       try {
-        if (!edgeMode) registration = ctx.llm.registerAdapter([PROVIDER], adapter)
+        if (!edgeActive) registration = ctx.llm.registerAdapter([PROVIDER], adapter)
         if (cancelled) {
           try { registration?.replace?.([]) } catch { /* ignore */ }
           return
         }
-        note(edgeMode ? { kind: 'edge-mode', provider: PROVIDER } : { kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
+        note(edgeActive ? { kind: 'edge-mode', provider: PROVIDER } : { kind: 'registered', provider: PROVIDER, keys: pool.keys.length })
       } catch (error) {
         note({ kind: 'register-failed', reason: scrub(String(error && error.message || error)).slice(0, 160) })
       }
       // Only now: this edits the same config file the withdrawal just wrote.
       void (async () => {
       // Serial: backfill and adoption both need the config editor's file lock.
-      if (edgeMode) {
+      if (edgeActive) {
         // One provider row, written by syncEdgeRow above. Backfilling here would recreate a
         // row per key, which is exactly what migration removed.
-        await syncEdgeRow({ edgeBaseURL: edgeBaseURL(), token: edgeToken }).catch((error) => {
-          note({ kind: 'edge-row-failed', reason: scrub(String(error && error.message || error)).slice(0, 120) })
-        })
+        await syncEdgeRowReporting()
         await withdrawKeyRows(() => cancelled).catch(() => { /* migration is best effort */ })
       } else {
         await backfillProviderRows(() => cancelled).catch(() => { /* advertising is best-effort */ })
@@ -2220,7 +2266,7 @@ async function syncProviderRow(action) {
 
   // Fires N concurrent tiny requests through the same admission gate the agent
   // uses, so a spread test does not need N windows.
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/budget',
     handler: (request, response) => {
@@ -2243,7 +2289,7 @@ async function syncProviderRow(action) {
   // chunks arrive in the order the runtime expects.
   // Raw frame probe: shows whether the gateway reports token usage at all.
   // Abort test: cancelling mid-stream must surface ABORTED and free the slot.
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/aborttest',
     handler: async (request, response) => {
@@ -2276,7 +2322,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: aborttest route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/rawtest',
     handler: async (request, response) => {
@@ -2321,7 +2367,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: rawtest route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/longtest',
     handler: async (request, response) => {
@@ -2361,7 +2407,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: longtest route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/tooltest',
     handler: async (request, response) => {
@@ -2467,7 +2513,7 @@ async function syncProviderRow(action) {
 
   // Occupies slots for a while so the concurrency colouring can be seen and tested
   // without opening real conversations.
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/hold',
     handler: (request, response) => {
@@ -2493,7 +2539,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: hold route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/poll',
     handler: (request, response) => {
@@ -2505,7 +2551,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: poll route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/reset',
     handler: (request, response) => {
@@ -2518,7 +2564,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: reset route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/trip',
     handler: (request, response) => {
@@ -2534,7 +2580,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: trip route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/cool',
     handler: (request, response) => {
@@ -2546,7 +2592,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: cool route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/diag',
     handler: (request, response) => {
@@ -2570,7 +2616,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: diag route')
 
-  if (debugRoutes) ctx.effect(() => ctx.webServer.register({
+  if (debugRoutes) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/selftest',
     handler: async (request, response) => {
@@ -2760,7 +2806,7 @@ async function syncProviderRow(action) {
     request.on('error', () => finish(null))
   })
 
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/ping2',
     handler: (request, response) => {
@@ -2801,7 +2847,7 @@ async function syncProviderRow(action) {
     }
   }
 
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/keys',
     handler: async (request, response) => {
@@ -2985,7 +3031,7 @@ async function syncProviderRow(action) {
       response.writeHead(405); response.end()
   }
 
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/key',
     handler: async (request, response) => {
@@ -3007,7 +3053,7 @@ async function syncProviderRow(action) {
 
   }), 'dsh-ustc-provider-manager: key route')
 
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/import',
     handler: async (request, response) => {
@@ -3054,7 +3100,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: import route')
 
-  if (edgeMode) ctx.effect(() => ctx.webServer.register({
+  if (edgeActive) ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/v1/chat/completions',
     handler: async (request, response) => {
@@ -3075,6 +3121,19 @@ async function syncProviderRow(action) {
       if (body === null) { json(response, { error: { message: 'invalid body' } }, 400); return }
       const parsed = requestFromBody(body)
       if (parsed.ok !== true) { json(response, { error: { message: parsed.reason } }, 400); return }
+      if (config.debug === true) {
+        lastRequest = {
+          at: Date.now(),
+          model: parsed.options.model,
+          maxTokens: parsed.options.maxTokens ?? null,
+          reasoningEffort: parsed.options.reasoningEffort ?? null,
+          reasoning: parsed.options.reasoning ?? null,
+          tools: Array.isArray(parsed.options.tools) ? parsed.options.tools.length : 0,
+          hasImage: Array.isArray(parsed.options.messages) && parsed.options.messages.some((m) => Array.isArray(m && m.content)
+            && m.content.some((part) => part && (part.type === 'image' || part.type === 'image_url' || part.type === 'input_image'))),
+          messageCount: Array.isArray(parsed.options.messages) ? parsed.options.messages.length : 0,
+        }
+      }
       const id = 'chatcmpl-' + Math.random().toString(36).slice(2, 12)
       const model = parsed.options.model
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive' })
@@ -3130,7 +3189,7 @@ async function syncProviderRow(action) {
     },
   }), 'dsh-ustc-provider-manager: openai edge')
 
-  ctx.effect(() => ctx.webServer.register({
+  ctx.effect(() => webServer().register({
     kind: 'exact',
     path: ROUTE + '/state',
     handler: (request, response) => {
@@ -3173,6 +3232,9 @@ async function syncProviderRow(action) {
       budgetPoll: budgetPollState === null ? null : Object.assign({}, budgetPollState, {
         reason: typeof budgetPollState.reason === 'string' ? scrub(budgetPollState.reason) : budgetPollState.reason,
       }),
+      // Debug-only: the shape of the last request the caller actually sent, so "the field is
+      // configured" can be checked against "the field reaches the wire".
+      ...(config.debug === true && lastRequest !== null ? { lastRequest } : {}),
       // Which code is actually running: a deployment check cannot otherwise tell a stale
       // copy from the one just built.
       version: VERSION,
