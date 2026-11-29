@@ -80,9 +80,10 @@ const EFFORTS = [
   { id: 'max', name: 'max' },
 ]
 
-// Only `llm` is required: this cordis version suspends on anything noisy listed here, and a
-// headless profile has no web server at all. webServer is probed with ctx.get() instead.
-export const inject = ['llm']
+// webServer is required again: probing it with ctx.get() let apply run before the HTTP server
+// was published, so the edge routes were silently skipped and never registered later (/state
+// returned 404 forever). A headless profile cannot host the edge at all — see AUDIT.md.
+export const inject = ['llm', 'webServer']
 
 const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
 
