@@ -2938,3 +2938,26 @@ apply 时把 `edgeActive` 判成 false，走 adapter 分支，edge 路由**永�
 这是 0.6.34/0.6.35 的修复第一次在真机被证实。
 
 环境限制：valentines 连不上 `api.llm.ustc.edu.cn:443`（npm 可达），因此只能做界面/配置测试，不能跑真实 key 流量。
+
+### 测试环境（valentines）真机结论：node.exe 被本地安全软件拦截（2026-11-29）
+
+现象：号池每次请求都出现 `fetch failed` / `UND_ERR_CONNECT_TIMEOUT`（10–30s），5 把 key 轮完才偶尔成功，熔断随之跳闸。
+
+排查（同一台机、同一地址 `api.llm.ustc.edu.cn`）：
+
+| 客户端 | 结果 |
+|---|---|
+| PowerShell (Invoke-WebRequest) | 401，20–1200ms |
+| curl.exe | 401，5.6s |
+| Node fetch | 全部超时（连 www.baidu.com 也超时）|
+| Node → 127.0.0.1 | ok，3ms |
+
+即 **node.exe 的外网连接被本地安全软件（火绒 HipsDaemon）拦截**，套接字本身正常。放行后：
+
+- 6 并发：**6/6 成功、fuse failures=0、耗时 34.4s**（此前 85.7s 且内部重试 6 次）
+- 单请求：200，fuse `stage=pass, blocked=false`
+
+**结论：不是插件的缺陷，是测试机的应用级联网策略。** 排查这类问题应先做「同机多客户端对照」，不要先怀疑请求路径。
+
+环境事实（供后续复用）：valentines 的 `desktop` profile 保留了 invictus 的绝对路径依赖（E: 盘、`.dsh\plugins\*`），pnpm 无法解析；
+因此测试用独立 profile `pool-test`（号池 + 额度卡，`127.0.0.1:47911`），由其写出正确的 provider 行。
