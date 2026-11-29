@@ -2911,3 +2911,14 @@ remote 已改用 `git@github.com:Awenforever/dsh-ustc-provider-manager.git`。
 新增回归测试「the pool row points at loopback and declares model metadata」（stub 的 `getOrigin()` 故意返回 LAN 地址）。单测 203 → **204**。
 
 **教训**：0.6.30 声称「字段已补」，但只在新行上生效；已存在的旧行会走 `base.models` 分支，字段根本写不进去。**单元测试覆盖不到「升级已存在的行」这条路径，只有真机实跑才暴露。**
+
+### 0.6.35：补上「升级已有行」的回归测试（2026-11-29）
+
+0.6.34 的元数据补齐只在**新行**上被测试覆盖。VM 上已有的行是旧版本写的（只有 id/name），
+所以新增用例「an existing id/name-only row gains the model metadata on upgrade」：预置一条
+旧行（tailnet baseURL + id/name 模型），跑 apply 后断言 baseURL 变 loopback、四个字段被补齐。
+
+单测 204 → **205**。
+
+**这一条是整轮的教训**：同一段逻辑在「新建」和「升级」两条路径上行为不同，
+而我只测了新建。真机上已有的行不会走新建分支——这正是「界面上有字段、effort 仍选不了」的根因。

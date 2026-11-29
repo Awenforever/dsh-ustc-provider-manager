@@ -2989,3 +2989,44 @@ test('the pool row points at loopback and declares model metadata', async (t) =>
     assert.ok(model.reasoningEfforts && Object.keys(model.reasoningEfforts).length > 0, model.id + ' needs reasoning levels')
   }
 })
+
+test('an existing id/name-only row gains the model metadata on upgrade', async (t) => {
+  // The 0.6.30 fix only filled a brand-new row. An upgraded install keeps its old row, which
+  // carried id/name alone, so effort and the token limits stayed missing — found on a real host.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{
+    entry: {
+      options: {
+        name: '@deepseek-ai/dsh-llm-pi-ai',
+        config: {
+          providers: {
+            'ustc-lb': {
+              displayName: 'USTC 号池',
+              api: 'openai-completions',
+              baseURL: 'http://192.168.1.9:47800/plugins/dsh-ustc-provider-manager/v1',
+              apiKeyEnv: 'USTC_POOL_LB_EDGE_TOKEN',
+              models: [{ id: 'deepseek-flash', name: 'deepseek-flash' }],
+            },
+          },
+        },
+      },
+    },
+    override: {},
+  }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_POOL_U1_API_KEY', 'sk-u1')
+  ctx.credentials.set('USTC_POOL_LB_EDGE_TOKEN', 'edge-token-upgrade-000001')
+  applyRaw(ctx, { keys: [{ id: 'u1', label: 'u1', credential: 'USTC_POOL_U1_API_KEY' }], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  const providers = (rows[0].entry.options.config || {}).providers || {}
+  const row = providers['ustc-lb']
+  assert.match(row.baseURL, /^http:\/\/127\.0\.0\.1:\d+\//, 'an upgraded row must move to loopback: ' + row.baseURL)
+  const model = row.models.find((entry) => entry.id === 'deepseek-flash')
+  assert.ok(model, 'the declared model must survive')
+  assert.equal(typeof model.contextWindow, 'number', 'contextWindow must be filled in')
+  assert.equal(typeof model.maxTokens, 'number', 'maxTokens must be filled in')
+  assert.ok(Array.isArray(model.input), 'input must be filled in')
+  assert.ok(model.reasoningEfforts && Object.keys(model.reasoningEfforts).length > 0, 'effort levels must be filled in')
+})
