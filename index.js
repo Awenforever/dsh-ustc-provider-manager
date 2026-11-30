@@ -110,6 +110,31 @@ const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
 const RESERVED_KEY_IDS = new Set(['lb', 'llm'])
 
 /**
+ * Cap on simultaneous upstream requests, shared by every pool in this process.
+ *
+ * A tunnel or gateway may only accept a few concurrent connections; the rest hang until the
+ * connect timeout and look like broken keys. Setting `maxConcurrentRequests` makes the pool
+ * queue instead of opening doomed connections. 0 keeps the old unlimited behaviour.
+ */
+let maxUpstreamRequests = 0
+let upstreamActive = 0
+const upstreamWaiters = []
+function releaseUpstreamSlot() {
+  const next = upstreamWaiters.shift()
+  // Hand the slot over rather than bouncing the counter, so a waiter cannot overtake.
+  if (next !== undefined) next()
+  else upstreamActive = Math.max(0, upstreamActive - 1)
+}
+function acquireUpstreamSlot() {
+  if (maxUpstreamRequests <= 0) return Promise.resolve(() => {})
+  if (upstreamActive < maxUpstreamRequests) {
+    upstreamActive += 1
+    return Promise.resolve(() => releaseUpstreamSlot())
+  }
+  return new Promise((resolve) => upstreamWaiters.push(resolve)).then(() => () => releaseUpstreamSlot())
+}
+
+/**
  * Serialise management writes for the whole process.
  *
  * "Check it is free, tag the ref, set the secret, commit the config" is not atomic, and a
@@ -260,6 +285,11 @@ export function apply(ctx, config = {}) {
   // Edge mode makes `ustc-lb` a normal provider row that pi-ai talks to over OpenAI. It is
   // the default now that the token mints itself; `edgeMode: false` keeps the old adapter
   // path for one release as an escape hatch.
+  // A link that only accepts a few simultaneous connections (a VPN tunnel, a strict
+  // gateway) fails the rest with connect timeouts, which then look like broken keys.
+  maxUpstreamRequests = Number.isFinite(config.maxConcurrentRequests) && config.maxConcurrentRequests > 0
+    ? Math.floor(config.maxConcurrentRequests)
+    : 0
   const edgeMode = config.edgeMode !== false
   // The edge is the plugin's own HTTP endpoint. Without a web server there is nothing to
   // register, and a provider row pointing at a dead URL is worse than the adapter route —
@@ -826,6 +856,7 @@ export function apply(ctx, config = {}) {
         try { options.onDispatch(key.id) } catch { /* attribution is best-effort */ }
       }
       note({ kind: 'dispatch', rid, scope, key: key.id, model: options.model, purpose: options.purpose })
+      const releaseUpstream = await acquireUpstreamSlot()
       const startedAt = Date.now()
       let final = null
       let usageYielded = false
@@ -1033,6 +1064,7 @@ export function apply(ctx, config = {}) {
           recordFailure(code)
         }
       } finally {
+        releaseUpstream()
         pool.release(key.id)
       }
     }
@@ -3247,6 +3279,7 @@ async function syncProviderRow(action) {
         at: pool.lastMigration.at,
       },
       stickySize: pool.sticky.size,
+      upstream: { cap: maxUpstreamRequests, active: upstreamActive, waiting: upstreamWaiters.length },
       // Scrub on the way out: the stored reason comes from a thrown fetch/JSON error, which
       // can embed a URL. The log path already scrubs; this closes the field-level gap.
       budgetPoll: budgetPollState === null ? null : Object.assign({}, budgetPollState, {

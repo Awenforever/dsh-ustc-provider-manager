@@ -3082,3 +3082,44 @@ test('an existing edge row does not block this start', async (t) => {
   const state = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
   assert.ok(state, 'the management routes must exist')
 })
+
+test('maxConcurrentRequests keeps the pool inside the link capacity', async (t) => {
+  // A VPN tunnel or a strict gateway only accepts a few simultaneous connections; the rest
+  // hang until the connect timeout and look like broken keys. With the cap set, the pool
+  // must queue instead of opening them.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } }, override: { providers: {} } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_POOL_C1_API_KEY', 'sk-c1')
+  const realFetch = globalThis.fetch
+  let active = 0
+  let peak = 0
+  globalThis.fetch = async (url) => {
+    if (!String(url).includes('chat/completions')) {
+      return new Response(JSON.stringify({ keys: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    active += 1
+    peak = Math.max(peak, active)
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    active -= 1
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    applyRaw(ctx, { keys: [{ id: 'c1', label: 'c1', credential: 'USTC_POOL_C1_API_KEY' }], managed: true, edgeMode: false, maxConcurrentRequests: 2 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const adapter = ctx.adapters.get('ustc-lb')
+    assert.ok(adapter, 'adapter must be registered')
+    const runs = Array.from({ length: 4 }, async (_unused, i) => {
+      const prepared = await adapter.prepareCall('ustc-lb', 'deepseek-flash')
+      for await (const _chunk of prepared.stream({ messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], maxTokens: 8, sessionId: 'cap-' + i })) { /* drain */ }
+    })
+    await Promise.all(runs)
+    assert.ok(peak <= 2, 'the link cap must not be exceeded, peak=' + peak)
+    assert.equal(peak, 2, 'the pool should still use the whole allowance, peak=' + peak)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

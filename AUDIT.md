@@ -3004,3 +3004,25 @@ reserved-row-remove-failed pending=[{id:"ustc-lb", reason:"HMR transactions cann
 
 真机复验（valentines GUI，0.6.39）：行自动改写到当时端口 `13276`、`/state` 返回 `v=0.6.39 keys=5`、
 edge 请求 **200** 且返回正常 completion chunk、熔断 `failures=0`。
+
+### 0.6.40：可配置的全局在途上限 + 真机网络观测（2026-11-30）
+
+真机现象：并发请求时出现 `fetch failed`（connect 超时，每次约 10s），失败的 key 被记为 TRANSPORT，5 次即触发熔断。
+
+对照实验（valentines，直连网关、绕过插件）：
+
+| 并发数 | 结果 |
+|---|---|
+| 2 / 3 / 4 | 全部成功（4 并发耗时约 8s）|
+| 5 | 3–4/5 成功，其余 `UND_ERR_CONNECT_TIMEOUT` |
+| 6 | 4/6 成功 |
+
+→ 该链路一次只稳定接受约 **4 条并发连接**。
+
+修法：新增配置 `maxConcurrentRequests`（默认 0 = 不限制，保持旧行为）；>0 时用一个跨池的全局闸门，
+超出部分**排队**而不是开出注定超时的连接。`/state.upstream` 暴露 `{cap, active, waiting}`。
+新增单测：cap=2 时 4 个并发请求的峰值并发必须 =2 且全部成功；已验证判别性（去掉闸门即红）。单测 207 → **208**。
+
+**未完成的验证**：设 `maxConcurrentRequests: 4` 后复测，2 并发与 6 并发仍出现 6–10 次 TRANSPORT，
+而同一时刻单发 23ms 成功 → 失败与并发数无关，更像网关对**连续连接尝试**的限流（当天已发起数百次请求）。
+结论待网络冷却后复测；不要在这一点上继续加压。
