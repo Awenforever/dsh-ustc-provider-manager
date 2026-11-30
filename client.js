@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.47';
+    const VERSION = '0.6.48';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -132,13 +132,11 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
 
     function windowsText(state) {
       if (!state || !state.windows) return '—';
-      const ids = ['3h', '12h', '24h'];
       const parts = [];
-      for (const id of ids) {
+      for (const id of ['3h', '12h', '24h']) {
         const window = state.windows[id];
         if (!window || typeof window.ratio !== 'number') continue;
-        const binding = state.binding && state.binding.id === id;
-        parts.push(id + ' ' + Math.round(window.ratio * 100) + '%' + (binding ? '*' : ''));
+        parts.push(id + ' ' + Math.round(window.ratio * 100) + '%');
       }
       return parts.length > 0 ? parts.join(' · ') : '—';
     }
@@ -240,6 +238,83 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
     }, [id])
     return h('span', { ref, 'data-ustc-pool-session': id || '', style: { display: 'none' } })
   }
+
+
+    /** Highest window ratio, as an integer percent; null when there is no data. */
+    function worstRatio(state) {
+      if (!state || !state.windows) return null
+      let worst = null
+      for (const id of ['3h', '12h', '24h']) {
+        const window = state.windows[id]
+        if (!window || typeof window.ratio !== 'number') continue
+        const value = Math.round(window.ratio * 100)
+        if (worst === null || value > worst) worst = value
+      }
+      return worst
+    }
+
+    // The sidebar card: one line per key, colour carries the state. The star marks the key
+    // the focused conversation is using (same probe as the settings table).
+    function PoolCard(props) {
+      const fixed = props && props.static === true ? props : null
+      const [keys, setKeys] = React.useState(fixed && Array.isArray(fixed.keys) ? fixed.keys : null)
+      const [state, setState] = React.useState(fixed ? (fixed.state ?? null) : null)
+      const [failed, setFailed] = React.useState(fixed ? fixed.failed === true : false)
+      const [focusSession, setFocusSession] = React.useState(fixed && typeof fixed.focusSession === 'string' ? fixed.focusSession : activeSessionId)
+      React.useEffect(() => subscribeActiveSession(() => setFocusSession(activeSessionId)), [])
+      React.useEffect(() => {
+        if (fixed !== null) return undefined
+        let alive = true
+        const load = async () => {
+          try {
+            const keysBody = await call(KEYS_ENDPOINT, { headers: withToken({}) })
+            const stateBody = await call(STATE_ENDPOINT)
+            if (!alive) return
+            setKeys(Array.isArray(keysBody.keys) ? keysBody.keys : [])
+            setState(stateBody)
+            setFailed(false)
+          } catch { if (alive) setFailed(true) }
+        }
+        void load()
+        const timer = setInterval(load, 30_000)
+        return () => { alive = false; clearInterval(timer) }
+      }, [])
+      const list = Array.isArray(keys) ? keys : []
+      const bindings = state && state.bindings && typeof state.bindings === 'object' ? state.bindings : null
+      const focusKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string' ? bindings[focusSession] : null
+      const usable = list.filter((key) => !(key.state && key.state.hardBlocked)).length
+      const fuse = state && state.fuse ? state.fuse : null
+      const fuseColor = fuse === null ? 'var(--dsw-alias-label-secondary)'
+        : fuse.blocked ? 'var(--dsw-alias-state-error-primary, #ef4444)'
+          : fuse.failures > 0 ? 'var(--dsw-alias-state-warning-primary, #f59e0b)'
+            : 'var(--dsw-alias-state-success-primary, #22c55e)'
+      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
+        h('span', { style: STYLE.dot(fuseColor) }),
+        h('span', null, 'USTC 号池'),
+        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' } },
+          failed ? '读取失败' : list.length === 0 ? '未配置' : usable + '/' + list.length))
+      if (list.length === 0) {
+        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, padding: '6px 8px' } }, header)
+      }
+      const rows = list.map((key) => {
+        const keyState = key.state || null
+        const tone = statusColor(keyState)
+        const load = pressure(keyState)
+        const worst = worstRatio(keyState)
+        const blocked = Boolean(keyState && keyState.hardBlocked)
+        return h('div', {
+          key: key.id,
+          title: key.id + ' · ' + (key.enabled === false ? '已停用' : statusText(keyState)),
+          style: Object.assign({}, { display: 'flex', alignItems: 'center', gap: 6 }, key.enabled === false ? { opacity: 0.45 } : {}),
+        },
+        h('span', { style: STYLE.dot(tone) }),
+        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+          (key.label || key.id) + (focusKey === key.id ? ' *' : '')),
+        h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+          key.enabled === false ? '停用' : (blocked ? '—' : load.inflight + '/' + load.cap) + (worst === null ? '' : ' · ' + worst + '%')))
+      })
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, padding: '6px 8px' } }, header, ...rows)
+    }
 
     function SettingsSection(props) {
       // The host passes no props. A test may pass {static:true, keys, extra, message,…} to
@@ -461,24 +536,27 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
         ? bindings[focusSession]
         : null
       const rows = keyList.map((key) => {
-        const state = key.state || null;
+        const state = key.state || null
         const load = pressure(state)
-        const tone = statusColor(state);
+        const tone = statusColor(state)
+        // The star marks the key serving the focused conversation. The window numbers keep
+        // their own meaning; a star there said "this window" and read like a key marker.
+        const bound = focusKey === key.id
         return h('tr', { key: key.id },
-          h('td', { style: STYLE.td },
-            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
-              h('span', {
-                // A cooling key has no in-flight requests, so the load badge alone would
-                // read as "idle" while the pool cannot actually use it.
-                style: STYLE.badge(tone),
-                title: state && state.hardBlocked ? '不可用：' + statusText(state) : '并发 ' + load.inflight + ' / ' + load.cap,
-              },
+          h('td', { style: STYLE.td, title: key.id + ' · ' + statusText(state) },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' } },
               h('span', { style: STYLE.dot(tone) }),
-              state && state.hardBlocked ? statusText(state) : load.label + ' ' + load.inflight + '/' + load.cap),
-              h('span', { title: key.id, style: { fontWeight: 600 } }, (key.label || key.id) + (focusKey === key.id ? ' *' : '')))),
-          h('td', { style: STYLE.td }, key.credential || '—'),
-          h('td', { style: Object.assign({}, STYLE.td, { whiteSpace: 'nowrap' }) }, statusText(state)),
-          h('td', { style: STYLE.td, title: '带 * 的是当前生效窗口' }, windowsText(state)),
+              h('span', { style: { fontWeight: 600 } }, (key.label || key.id) + (bound ? ' *' : '')))),
+          h('td', {
+            style: Object.assign({}, STYLE.td, { whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }),
+            // A key that cannot be used has no meaningful load; show a dash and let the
+            // tooltip carry the reason, so it never reads as an idle key.
+            title: state && state.hardBlocked ? statusText(state) : load.label + ' ' + load.inflight + ' / ' + load.cap,
+          }, key.enabled === false ? '停用' : state && state.hardBlocked ? '—' : load.inflight + '/' + load.cap),
+          h('td', {
+            style: Object.assign({}, STYLE.td, { whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }),
+            title: '3 小时 / 12 小时 / 24 小时窗口用量',
+          }, windowsText(state)),
           h('td', { style: Object.assign({}, STYLE.td, { whiteSpace: 'nowrap' }) },
             h('button', {
               style: Object.assign({}, STYLE.button, pendingId !== null ? { opacity: 0.6, cursor: 'default' } : {}),
@@ -490,8 +568,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
               style: Object.assign({}, STYLE.button, pendingId !== null ? { opacity: 0.6, cursor: 'default' } : {}),
               disabled: pendingId !== null,
               onClick: () => void remove(key.id),
-            }, pendingId === key.id ? '处理中…' : '删除')),
-        );
+            }, pendingId === key.id ? '处理中…' : '删除')),)
       });
 
       const fuseLine = fuse === null ? null : h('div', {
@@ -548,13 +625,12 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
         migrationLine,
         h('table', { style: STYLE.table },
           h('thead', null, h('tr', null,
-            h('th', { scope: 'col', style: STYLE.th }, 'Key / 并发'),
-            h('th', { scope: 'col', style: STYLE.th }, '凭据引用'),
-            h('th', { scope: 'col', style: STYLE.th }, '状态'),
+            h('th', { scope: 'col', style: STYLE.th }, 'Key'),
+            h('th', { scope: 'col', style: STYLE.th }, '并发'),
             h('th', { scope: 'col', style: STYLE.th }, '窗口用量'),
             h('th', { scope: 'col', style: STYLE.th }, '操作'))),
           h('tbody', null, rows.length > 0 ? rows : h('tr', null,
-            h('td', { style: STYLE.td, colSpan: 5 }, keys === null ? (readFailed ? '读取失败，请检查服务或重试' : '加载中…') : '还没有 Key')))),
+            h('td', { style: STYLE.td, colSpan: 4 }, keys === null ? (readFailed ? '读取失败，请检查服务或重试' : '加载中…') : '还没有 Key')))),
         h('form', {
           style: STYLE.row,
           onSubmit: (event) => { event.preventDefault(); void add() },
@@ -608,6 +684,11 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
           id: 'ustc-pool-session-probe',
           order: -999,
         }, SessionProbe));
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action',
+          id: 'ustc-pool-card',
+          order: 10,
+        }, PoolCard));
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: NS,

@@ -33,6 +33,9 @@ function loadSection() {
 
 function text(node, out = []) {
   if (node === null || node === undefined || node === false) return out
+  // State is carried by colour + tooltip now, not by a long cell of text, so the visible
+  // title attribute is part of what the user (and this test) can read.
+  if (typeof node === 'object' && node.props && typeof node.props.title === 'string') out.push(' title:' + node.props.title)
   if (Array.isArray(node)) { for (const item of node) text(item, out); return out }
   if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
   if (node.children) for (const child of node.children) text(child, out)
@@ -40,12 +43,20 @@ function text(node, out = []) {
 }
 
 let section = null
+const registrations = new Map()
 function load() {
   if (section !== null) return section
   const plugin = loadSection()
-  plugin.apply({ slots: { inject: (_name, fn) => fn(), register: (_meta, component) => { section = component } } })
+  plugin.apply({ slots: { inject: (_name, fn) => fn(), register: (meta, component) => { registrations.set(meta.name, component); section = component } } })
   assert.equal(typeof section, 'function', 'the section component must be registered')
   return section
+}
+
+function loadCard() {
+  load()
+  const card = registrations.get('sidebar.footer.action')
+  assert.equal(typeof card, 'function', 'the sidebar card must be registered at sidebar.footer.action')
+  return card
 }
 
 function render(props) {
@@ -113,4 +124,22 @@ test('marks the key bound to the focused conversation', async () => {
   const html = render(props)
   assert.match(html, /k2 \*/, 'the key serving the focused conversation must be marked')
   assert.doesNotMatch(html, /k1 \*/)
+})
+
+test('the sidebar card marks the focused key and keeps one line per key', () => {
+  const card = loadCard()
+  const body = text(card({
+    static: true,
+    focusSession: 's1',
+    keys: [
+      { id: 'k1', label: 'k1', state: { available: true, inflight: 2, concurrency: 8, windows: { '3h': { ratio: 0.12 } } } },
+      { id: 'k2', label: 'k2', state: { available: true, inflight: 0, concurrency: 8 } },
+    ],
+    state: { bindings: { s1: 'k2' }, fuse: { blocked: false, failures: 0 } },
+  })).join(' ')
+  assert.match(body, /k2 \*/, 'the focused conversation key must be starred')
+  assert.doesNotMatch(body, /k1 \*/)
+  assert.match(body, /2\/8/, 'load is in-flight over capacity')
+  assert.match(body, /12%/, 'the busiest window is shown as a percentage')
+  assert.match(body, /USTC 号池/)
 })
