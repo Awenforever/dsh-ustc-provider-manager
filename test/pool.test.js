@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { budgetKeyFor } from '../index.js'
 import assert from 'node:assert/strict'
 
 
@@ -561,3 +562,19 @@ test('a cooldown cannot hide a saturated key when the clock jumps', () => {
     'an absurd cooldown must not skip the saturation check')
 })
 
+
+test('quota entries from edge mode are matched by credential, not provider id', () => {
+  // In edge mode every key arrives under the single 'ustc-lb' row, so the provider id
+  // cannot identify the key. Without the credential fallback the poll stayed at
+  // "no keys in snapshot" and the quota windows were never applied.
+  const keys = [
+    { id: 'w1', credential: 'USTC_W1_API_KEY' },
+    { id: 'w2', credential: 'USTC_W2_API_KEY' },
+  ]
+  assert.equal(budgetKeyFor(keys, { provider: 'ustc-w1' })?.id, 'w1', 'a per-key row still matches by id')
+  assert.equal(budgetKeyFor(keys, { provider: 'ustc-lb', keyRef: 'USTC_W2_API_KEY' })?.id, 'w2', 'edge mode matches by credential')
+  assert.equal(budgetKeyFor(keys, { provider: 'ustc-lb' }), undefined, 'an entry with no ref cannot be attributed')
+  assert.equal(budgetKeyFor(keys, { provider: 'ustc-lb', keyRef: 'USTC_UNKNOWN_API_KEY' }), undefined, 'an unknown ref must not match')
+  const twins = [{ id: 'a', credential: 'SAME' }, { id: 'b', credential: 'SAME' }]
+  assert.equal(budgetKeyFor(twins, { provider: 'ustc-lb', keyRef: 'SAME' }), undefined, 'an ambiguous ref must not be guessed')
+})

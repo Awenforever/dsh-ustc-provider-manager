@@ -2971,3 +2971,14 @@ apply 时把 `edgeActive` 判成 false，走 adapter 分支，edge 路由**永�
 并给出一条不需要 key 的自检（`curl .../v1/models` 返回 401 即路由正常）。
 
 同日 valentines 观察：额度卡 4 个超时 = 隧道断开；5 个超时 = 隧道断开且号池里 5 把 key 全部失败。
+
+### 0.6.38：edge 模式下额度快照的 key 映射（2026-11-30）
+
+现象：edge 模式（唯一 provider 行 `ustc-lb`）下额度卡恒显示「查询超时」，`budgetPoll.reason = "no keys in snapshot"`。
+
+原因：额度快照的每条记录用 `provider` 定位 key；edge 模式下所有 key 都挂在同一行，`provider` 无法区分，
+于是 `observations` 为空、`freshKeys=0`，配额窗口永远不会被应用（撞墙保护等于关闭）。
+
+修法：把映射抽成纯函数 `budgetKeyFor(keys, entry)`——先按 id 匹配，失败时按 `keyRef`（凭据引用）反查；
+引用不存在或有歧义（两把 key 同凭据）时返回 undefined，不猜。新增 1 条单测（含歧义/未知引用两个反例）。
+单测 205 → **206**。

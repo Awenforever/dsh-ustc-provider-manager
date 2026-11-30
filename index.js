@@ -18,6 +18,25 @@ function ownedNetworkInterfaces() {
 }
 
 const ROUTE = '/plugins/dsh-ustc-provider-manager'
+
+/**
+ * Which pool key does one quota-snapshot entry describe?
+ *
+ * Edge mode advertises a single provider row (`ustc-lb`), so every key arrives under the
+ * same provider id and the id lookup cannot find it. The credential ref still names the
+ * key, so fall back to it — otherwise the poll reports "no keys in snapshot" forever and
+ * the quota windows are never applied.
+ */
+export function budgetKeyFor(keys, entry) {
+  const provider = String((entry && entry.provider) || '')
+  const id = provider.replace(/^ustc-/, '')
+  const byId = keys.find((key) => key.id === id)
+  if (byId !== undefined) return byId
+  const ref = entry && typeof entry.keyRef === 'string' ? entry.keyRef : ''
+  if (ref === '') return undefined
+  const byRef = keys.filter((key) => key.credential === ref)
+  return byRef.length === 1 ? byRef[0] : undefined
+}
 const PROVIDER = 'ustc-lb'
 
 /**
@@ -1247,10 +1266,9 @@ export function apply(ctx, config = {}) {
       const blockedIds = new Set()
       const idsWithBlockedFlag = new Set()
       for (const entry of Array.isArray(body.keys) ? body.keys : []) {
-        const provider = String(entry.provider || '')
-        const id = provider.replace(/^ustc-/, '')
-        const target = pool.keys.find((key) => key.id === id)
+        const target = budgetKeyFor(pool.keys, entry)
         if (target === undefined) continue
+        const id2 = target.id
         // A leftover provider row and a freshly added key can share a label but not a
         // credential. Applying the wrong key's numbers would either invent a wall or hide
         // a real one, so a mismatched ref counts as "no data".
@@ -1262,19 +1280,19 @@ export function apply(ctx, config = {}) {
         // DIFFERENT credential describes another key, so it must not ban this one.
         const otherCredential = typeof entry.keyRef === 'string' && entry.keyRef !== '' && typeof target.credential === 'string' && entry.keyRef !== target.credential
         if (!otherCredential && entry.ok === true && typeof entry.blocked === 'boolean') {
-          idsWithBlockedFlag.add(id)
-          if (entry.blocked === true) blockedIds.add(id)
+          idsWithBlockedFlag.add(id2)
+          if (entry.blocked === true) blockedIds.add(id2)
         }
         if (reportedRef === null) {
-          unmatchedRefs.add(id)
+          unmatchedRefs.add(id2)
           if (keyRefMissingNoted === false) {
             keyRefMissingNoted = true
-            note({ kind: 'budget-keyref-missing', provider: id })
+            note({ kind: 'budget-keyref-missing', provider: id2 })
           }
           continue
         }
         if (typeof target.credential === 'string' && reportedRef !== target.credential) {
-          unmatchedRefs.add(id)
+          unmatchedRefs.add(id2)
           continue
         }
         const windows = {}
@@ -1310,13 +1328,13 @@ export function apply(ctx, config = {}) {
         // Only a successful read may clear a block: quota's failure path always reports
         // blocked:false, which would un-ban a key the platform just banned.
         if (entry.ok === true && typeof entry.blocked === 'boolean') {
-          idsWithBlockedFlag.add(id)
-          if (entry.blocked === true) blockedIds.add(id)
+          idsWithBlockedFlag.add(id2)
+          if (entry.blocked === true) blockedIds.add(id2)
         } else if (entry.blocked === true) {
-          idsWithBlockedFlag.add(id)
-          blockedIds.add(id)
+          idsWithBlockedFlag.add(id2)
+          blockedIds.add(id2)
         }
-        if (Object.keys(windows).length > 0) observations[id] = windows
+        if (Object.keys(windows).length > 0) observations[id2] = windows
       }
       pool.updateBudgets(observations)
       // "blocked" is the platform's own verdict (soft ban / cooldown); it outranks the
