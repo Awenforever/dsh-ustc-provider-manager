@@ -2961,3 +2961,13 @@ apply 时把 `edgeActive` 判成 false，走 adapter 分支，edge 路由**永�
 
 环境事实（供后续复用）：valentines 的 `desktop` profile 保留了 invictus 的绝对路径依赖（E: 盘、`.dsh\plugins\*`），pnpm 无法解析；
 因此测试用独立 profile `pool-test`（号池 + 额度卡，`127.0.0.1:47911`），由其写出正确的 provider 行。
+
+### 0.6.37：README 写明网络前置条件（2026-11-30）
+
+真机反复踩到的同一件事：**隧道未连时每把 key 都以 TRANSPORT 失败**（每次约 10s），5 次触发熔断，
+用户看到的是「号池坏了 / 额度查询超时」。这不是插件能自动绕过的环境依赖。
+
+已在 README 增加 `Before you start` 段：说明 `api.llm.ustc.edu.cn` 需要校园网或 iWAN 隧道，
+并给出一条不需要 key 的自检（`curl .../v1/models` 返回 401 即路由正常）。
+
+同日 valentines 观察：额度卡 4 个超时 = 隧道断开；5 个超时 = 隧道断开且号池里 5 把 key 全部失败。

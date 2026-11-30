@@ -20,6 +20,19 @@ before the key runs out of quota.
 - **Fuse** — after repeated adapter failures the pool stops dispatching for a minute
   and then lets one probe through, so a broken adapter cannot take every call down.
 
+## Before you start: the network must reach the USTC gateway
+
+Every key in the pool talks to `api.llm.ustc.edu.cn`. That host is only reachable
+from inside the campus network or through the school VPN (iWAN). **If the tunnel is
+down, every key fails the same way and the pool looks broken**: each attempt ends as
+`TRANSPORT` after the connect timeout, five of those trip the fuse, and the quota card
+reports a timeout of its own.
+
+So before blaming the pool, check that `https://api.llm.ustc.edu.cn` answers from this
+machine. A quick test that does not need a key: open that URL in a browser, or run
+`curl -s -o NUL -w "%{http_code}" https://api.llm.ustc.edu.cn/v1/models` — `401` means
+the route is fine and the pool can work.
+
 ## Install
 
 This package is distributed as a local tarball (`dsh-ustc-provider-manager-<version>.tgz`)
