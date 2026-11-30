@@ -3084,3 +3084,16 @@ adapter 模式仍走 `buildBody`（宿主给的是结构化 options，没有原�
 - 焦点探针与解析器（`conversation.composer.dock`）在 0.6.47 引入，本次沿用。
 
 验证：新增渲染测试（卡片 `*`、并发、窗口百分比）与静态 HTML 截图；单测 212 → **213**。
+
+### 0.6.49：按 panel-dock 1.0.34 契约接管卡片配色（2026-12-01）
+
+panel-dock 从 1.0.x 起接管卡片外层表面并在 frame/:root 上盖 `--pd-card-*` 与 `data-pd-theme`。
+本插件改为三层兜底：`var(--pd-card-x, var(--dsw-alias-y, #hex))`。
+
+- 语义色：ok / warn / danger / idle（圆点与错误文本）
+- 文本与边框：fg / muted / border / surface-2
+- 主按钮：背景 `--pd-card-accent`，文字 `--pd-card-bg`（原先写死 `#fff`，在深色主题的浅蓝 accent 上不可读）
+- 本插件没有 `body[data-ds-dark-theme]` 或 `prefers-color-scheme` 覆盖，无需解绑
+- `--pd-card-track`（进度条槽）与 `--pd-card-shadow` 未使用：卡片不画进度条、不自绘 surface
+
+新增契约测试：每个语义色必须存在三层兜底链，边框必须优先 dock 变量。单测 213 → **214**。

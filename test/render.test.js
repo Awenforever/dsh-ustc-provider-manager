@@ -143,3 +143,20 @@ test('the sidebar card marks the focused key and keeps one line per key', () => 
   assert.match(body, /12%/, 'the busiest window is shown as a percentage')
   assert.match(body, /USTC 号池/)
 })
+
+test('panel-dock card variables drive the colours, host tokens and hex are fallbacks', () => {
+  // The dock owns the card surface and switches palette per theme; hardcoding a hex would
+  // make the card unreadable in one of the two themes.
+  const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const pairs = [
+    ['--pd-card-ok', '--dsw-alias-state-success-primary'],
+    ['--pd-card-warn', '--dsw-alias-state-warn-primary'],
+    ['--pd-card-danger', '--dsw-alias-state-error-primary'],
+    ['--pd-card-idle', '--dsw-alias-label-secondary'],
+    ['--pd-card-muted', '--dsw-alias-label-secondary'],
+  ]
+  for (const [dock, host] of pairs) {
+    assert.ok(source.includes('var(' + dock + ', var(' + host), 'missing fallback chain for ' + dock)
+  }
+  assert.ok(source.includes('var(--pd-card-border, var(--dsw-alias-border-l1))'), 'borders must prefer the dock token')
+})

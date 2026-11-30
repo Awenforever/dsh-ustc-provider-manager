@@ -4,24 +4,39 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.48';
+    const VERSION = '0.6.49';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
 const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
 
+    const COLOR = {
+      fg: 'var(--pd-card-fg, inherit)',
+      muted: 'var(--pd-card-muted, var(--dsw-alias-label-secondary, #6b7280))',
+      border: 'var(--pd-card-border, var(--dsw-alias-border-l1))',
+      surface2: 'var(--pd-card-surface-2, transparent)',
+      ok: 'var(--pd-card-ok, var(--dsw-alias-state-success-primary, #22c55e))',
+      warn: 'var(--pd-card-warn, var(--dsw-alias-state-warn-primary, #d97706))',
+      danger: 'var(--pd-card-danger, var(--dsw-alias-state-error-primary, #ef4444))',
+      idle: 'var(--pd-card-idle, var(--dsw-alias-label-secondary, #6b7280))',
+      // The dock now ships an accent per theme; the text on it must follow the card surface,
+      // not a hardcoded white (which was unreadable on the dark theme's light-blue accent).
+      accent: 'var(--pd-card-accent, var(--dsw-alias-button-primary-fill, #2563eb))',
+      onAccent: 'var(--pd-card-bg, #ffffff)',
+    }
+
     const STYLE = {
       root: { display: 'flex', flexDirection: 'column', gap: 12, padding: '4px 0' },
-      hint: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.5 },
+      hint: { fontSize: 12, color: COLOR.muted, lineHeight: 1.5 },
       table: { width: '100%', borderCollapse: 'collapse', fontSize: 13 },
-      th: { textAlign: 'left', fontWeight: 600, padding: '6px 8px', whiteSpace: 'nowrap', borderBottom: '1px solid var(--dsw-alias-border-l1)', color: 'var(--dsw-alias-label-secondary)' },
-      td: { padding: '6px 8px', borderBottom: '1px solid var(--dsw-alias-border-l1)' },
+      th: { textAlign: 'left', fontWeight: 600, padding: '6px 8px', whiteSpace: 'nowrap', borderBottom: '1px solid ' + COLOR.border, color: COLOR.muted },
+      td: { padding: '6px 8px', borderBottom: '1px solid ' + COLOR.border },
       row: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
-      input: { flex: '1 1 140px', minWidth: 120, height: 30, padding: '0 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent', color: 'inherit' },
-      button: { height: 28, padding: '0 10px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent', color: 'inherit', cursor: 'pointer' },
-      primary: { height: 30, padding: '0 12px', borderRadius: 6, border: '1px solid transparent', background: 'var(--dsw-alias-button-primary-fill, #2563eb)', color: '#fff', cursor: 'pointer' },
-      error: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #ef4444)' },
-      ok: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary, #22c55e)' },
+      input: { flex: '1 1 140px', minWidth: 120, height: 30, padding: '0 8px', borderRadius: 6, border: '1px solid ' + COLOR.border, background: 'transparent', color: 'inherit' },
+      button: { height: 28, padding: '0 10px', borderRadius: 6, border: '1px solid ' + COLOR.border, background: 'transparent', color: 'inherit', cursor: 'pointer' },
+      primary: { height: 30, padding: '0 12px', borderRadius: 6, border: '1px solid transparent', background: COLOR.accent, color: COLOR.onAccent, cursor: 'pointer' },
+      error: { fontSize: 12, color: COLOR.danger },
+      ok: { fontSize: 12, color: COLOR.ok },
       badge: (color) => ({ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '1px 7px', borderRadius: 9, border: '1px solid ' + color, color: 'var(--dsw-alias-label-primary)', fontSize: 11, lineHeight: '16px' }),
       dot: (color) => ({ width: 6, height: 6, borderRadius: 3, background: color, display: 'inline-block' }),
     };
@@ -90,22 +105,22 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       const inflight = state && Number.isFinite(state.inflight) ? state.inflight : 0;
       const cap = state && Number.isFinite(state.concurrency) && state.concurrency > 0 ? state.concurrency : 8;
       const load = inflight / cap;
-      if (!state) return { color: 'var(--dsw-alias-label-secondary, #6b7280)', label: '—', inflight, cap };
-      if (state.enabled === false) return { color: 'var(--dsw-alias-label-secondary, #6b7280)', label: '已停用', inflight, cap };
-      if (inflight === 0) return { color: 'var(--dsw-alias-label-secondary, #6b7280)', label: '空闲', inflight, cap };
-      if (load < 0.5) return { color: 'var(--dsw-alias-state-success-primary, #22c55e)', label: '轻松', inflight, cap };
-      if (inflight < cap) return { color: 'var(--dsw-alias-state-warn-primary, #d97706)', label: '偏忙', inflight, cap };
-      return { color: 'var(--dsw-alias-state-error-primary, #ef4444)', label: '满载', inflight, cap };
+      if (!state) return { color: COLOR.idle, label: '—', inflight, cap };
+      if (state.enabled === false) return { color: COLOR.idle, label: '已停用', inflight, cap };
+      if (inflight === 0) return { color: COLOR.idle, label: '空闲', inflight, cap };
+      if (load < 0.5) return { color: COLOR.ok, label: '轻松', inflight, cap };
+      if (inflight < cap) return { color: COLOR.warn, label: '偏忙', inflight, cap };
+      return { color: COLOR.danger, label: '满载', inflight, cap };
     }
 
     function statusColor(state) {
-      if (!state) return 'var(--dsw-alias-label-secondary, #6b7280)'
-      if (state.enabled === false) return 'var(--dsw-alias-label-secondary, #6b7280)'
-      if (state.hardBlocked === 'blocked') return 'var(--dsw-alias-state-error-primary, #ef4444)'
-      if (state.hardBlocked === 'cooling') return 'var(--dsw-alias-state-warn-primary, #d97706)'
-      if (state.hardBlocked === 'busy' || state.hardBlocked === 'rpm') return 'var(--dsw-alias-state-warn-primary, #d97706)'
-      if (typeof state.softBlocked === 'string' && state.softBlocked.indexOf('wall') === 0) return 'var(--dsw-alias-state-error-primary, #ef4444)'
-      if (typeof state.softBlocked === 'string' && state.softBlocked.indexOf('near-wall') === 0) return 'var(--dsw-alias-state-warn-primary, #d97706)'
+      if (!state) return COLOR.idle
+      if (state.enabled === false) return COLOR.idle
+      if (state.hardBlocked === 'blocked') return COLOR.danger
+      if (state.hardBlocked === 'cooling') return COLOR.warn
+      if (state.hardBlocked === 'busy' || state.hardBlocked === 'rpm') return COLOR.warn
+      if (typeof state.softBlocked === 'string' && state.softBlocked.indexOf('wall') === 0) return COLOR.danger
+      if (typeof state.softBlocked === 'string' && state.softBlocked.indexOf('near-wall') === 0) return COLOR.warn
       return pressure(state).color
     }
 
@@ -284,14 +299,14 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       const focusKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string' ? bindings[focusSession] : null
       const usable = list.filter((key) => !(key.state && key.state.hardBlocked)).length
       const fuse = state && state.fuse ? state.fuse : null
-      const fuseColor = fuse === null ? 'var(--dsw-alias-label-secondary)'
-        : fuse.blocked ? 'var(--dsw-alias-state-error-primary, #ef4444)'
-          : fuse.failures > 0 ? 'var(--dsw-alias-state-warning-primary, #f59e0b)'
-            : 'var(--dsw-alias-state-success-primary, #22c55e)'
+      const fuseColor = fuse === null ? COLOR.idle
+        : fuse.blocked ? COLOR.danger
+          : fuse.failures > 0 ? COLOR.warn
+            : COLOR.ok
       const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
         h('span', { style: STYLE.dot(fuseColor) }),
         h('span', null, 'USTC 号池'),
-        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: 'var(--dsw-alias-label-secondary)' } },
+        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: COLOR.muted } },
           failed ? '读取失败' : list.length === 0 ? '未配置' : usable + '/' + list.length))
       if (list.length === 0) {
         return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, padding: '6px 8px' } }, header)
@@ -310,7 +325,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
         h('span', { style: STYLE.dot(tone) }),
         h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
           (key.label || key.id) + (focusKey === key.id ? ' *' : '')),
-        h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
+        h('span', { style: { marginLeft: 'auto', color: COLOR.muted, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
           key.enabled === false ? '停用' : (blocked ? '—' : load.inflight + '/' + load.cap) + (worst === null ? '' : ' · ' + worst + '%')))
       })
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, padding: '6px 8px' } }, header, ...rows)
