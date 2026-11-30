@@ -2982,3 +2982,25 @@ apply 时把 `edgeActive` 判成 false，走 adapter 分支，edge 路由**永�
 修法：把映射抽成纯函数 `budgetKeyFor(keys, entry)`——先按 id 匹配，失败时按 `keyRef`（凭据引用）反查；
 引用不存在或有歧义（两把 key 同凭据）时返回 undefined，不猜。新增 1 条单测（含歧义/未知引用两个反例）。
 单测 205 → **206**。
+
+### 0.6.39：自己的 edge 行被当成冲突，导致启动后不服务（2026-11-30）
+
+真机（valentines GUI）日志：
+
+```
+reserved-row-remove-failed pending=[{id:"ustc-lb", reason:"HMR transactions cannot be nested"}]
+```
+
+启动时 `reservedRowsPresent()` 把**上一进程自己写的 `ustc-lb` 行**（ref `USTC_POOL_LB_EDGE_TOKEN`，以 `USTC_POOL_` 开头）判成
+「需要先移除的保留行」；移除在 HMR 事务内被宿主拒绝，代码随即放弃注册 → 该进程里号池没有任何服务，
+行里还留着上一个进程的端口（4971，实际监听 4598）。
+
+修法：新增 `collidingReservedRows()`——edge 模式下 id 为 `PROVIDER` 的行是**我们自己的**（pi-ai 持有、`syncEdgeRow` 负责更新），
+不计入冲突；旧版本遗留的其它保留 id 仍照常清除。
+
+新增回归测试「an existing edge row does not block this start」，并验证判别性：
+把 `collidingReservedRows()` 还原成旧实现（直接返回 `reservedRowsPresent()`），测试**转红**；恢复后转绿。
+单测 206 → **207**。
+
+真机复验（valentines GUI，0.6.39）：行自动改写到当时端口 `13276`、`/state` 返回 `v=0.6.39 keys=5`、
+edge 请求 **200** 且返回正常 completion chunk、熔断 `failures=0`。

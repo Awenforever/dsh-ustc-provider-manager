@@ -2113,11 +2113,14 @@ async function syncProviderRow(action) {
       edgeActive = false
       note({ kind: 'edge-unavailable', reason: 'no-webServer-adapter-fallback' })
     }
+    // A row that would collide with this plugin's registration. In edge mode the row with
+    // id PROVIDER is ours (pi-ai owns it, syncEdgeRow updates it), so it never counts.
+    const collidingReservedRows = () => reservedRowsPresent().filter((id) => !(edgeActive && id === PROVIDER))
     let settled = false
     // Fast path: when the editor is already up and nothing collides, register now so the
     // adapter exists synchronously for callers (and for the host's own bookkeeping).
     const editorNow = ctx.get('configEditor')
-    if (editorNow !== undefined && editorNow !== null && reservedRowsPresent().length === 0) {
+    if (editorNow !== undefined && editorNow !== null && collidingReservedRows().length === 0) {
       settled = true
       try {
         if (!edgeActive) {
@@ -2179,7 +2182,7 @@ async function syncProviderRow(action) {
           pool.configure(lateKeys)
           if (lateKeys.length > 0) note({ kind: 'keys-resolved-late', count: lateKeys.length })
         }
-        const stale = reservedRowsPresent()
+        const stale = collidingReservedRows()
         if (stale.length > 0) {
           const result = await withdrawReservedRows()
           if (cancelled) return

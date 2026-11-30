@@ -3030,3 +3030,55 @@ test('an existing id/name-only row gains the model metadata on upgrade', async (
   assert.ok(Array.isArray(model.input), 'input must be filled in')
   assert.ok(model.reasoningEfforts && Object.keys(model.reasoningEfforts).length > 0, 'effort levels must be filled in')
 })
+
+test('an existing edge row does not block this start', async (t) => {
+  // A previous process wrote ustc-lb pointing at its own port. On the next start the
+  // reserved-row gate treated that row as a collision, tried to withdraw it, the config
+  // edit failed with "HMR transactions cannot be nested" and registration was abandoned —
+  // the pool ran with no adapter and the row kept the dead port.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{
+    entry: {
+      options: {
+        name: '@deepseek-ai/dsh-llm-pi-ai',
+        config: {
+          providers: {
+            'ustc-lb': {
+              displayName: 'USTC 号池',
+              api: 'openai-completions',
+              baseURL: 'http://127.0.0.1:4971/plugins/dsh-ustc-provider-manager/v1',
+              apiKeyEnv: 'USTC_POOL_LB_EDGE_TOKEN',
+              models: [{ id: 'deepseek-flash', name: 'deepseek-flash' }],
+            },
+          },
+        },
+      },
+    },
+    override: {},
+  }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.fiber = { entry: { options: { name: 'ustc-provider-manager', config: {} } } }
+  ctx.credentials.set('USTC_POOL_A1_API_KEY', 'sk-a1')
+  ctx.credentials.set('USTC_POOL_LB_EDGE_TOKEN', 'edge-token-reuse-0001')
+  // The real host refuses a config edit issued from inside an HMR transaction, which is what
+  // made the withdrawal attempt fail. Only removal attempts fail here; the row update must
+  // still work.
+  const realEdit = ctx.configEditor.edit.bind(ctx.configEditor)
+  ctx.configEditor.edit = async (entry, change) => {
+    const next = change(entry.options ? entry.options.config : (entry.override ?? {}))
+    if (!next || !next.providers || next.providers['ustc-lb'] === undefined) {
+      throw new Error('HMR transactions cannot be nested')
+    }
+    return realEdit(entry, change)
+  }
+  applyRaw(ctx, { keys: [{ id: 'a1', label: 'a1', credential: 'USTC_POOL_A1_API_KEY' }], managed: true, edgeMode: true })
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  const providers = (rows[0].entry.options.config || {}).providers || {}
+  const row = providers['ustc-lb']
+  assert.ok(row, 'the edge row must still exist')
+  assert.match(row.baseURL, new RegExp('^http://127\\.0\\.0\\.1:12345/plugins/dsh-ustc-provider-manager/v1$'), 'the stale port must be replaced: ' + row.baseURL)
+  assert.ok(ctx.routes.has('/plugins/dsh-ustc-provider-manager/v1/chat/completions'), 'the edge route must be registered: ' + [...ctx.routes.keys()].join(','))
+  const state = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+  assert.ok(state, 'the management routes must exist')
+})
