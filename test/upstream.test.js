@@ -260,3 +260,17 @@ test('an exhausted key budget is quota, not a bad request', () => {
   // A genuinely malformed request must still be a client error.
   assert.equal(failureForStatus(422, '{"error":{"message":"messages: field required"}}').code, 'INVALID_REQUEST')
 })
+
+test('tools already in the OpenAI wire shape keep their function name', () => {
+  // pi-ai hands the provider tools as {type:'function', function:{name,...}}. Reading
+  // tool.name on that shape emitted a function object without a name and the gateway
+  // rejected the whole request with "tools[0].function: missing field name".
+  const body = buildBody({
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [{ type: 'function', function: { name: 'echo_text', description: 'echo', parameters: { type: 'object', properties: {} } } }],
+  })
+  assert.equal(body.tools.length, 1)
+  assert.equal(body.tools[0].function.name, 'echo_text', 'the name must survive the wire shape')
+  assert.equal(body.tools[0].type, 'function')
+})

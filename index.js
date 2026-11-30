@@ -107,6 +107,14 @@ export const inject = ['llm', 'webServer']
 const PI_AI_PLUGIN = '@deepseek-ai/dsh-llm-pi-ai'
 
 /** Key ids that cannot be used: 'lb' is our own adapter, 'llm' is the tokenworks row. */
+/**
+ * Optional cap on a request body, in bytes. 0 (the default) means "no cap": the edge is a
+ * pass-through, and deciding how large a prompt may be is the host's call, not this plugin's.
+ * A long conversation can legitimately exceed any fixed number, so a cap here is only a
+ * backstop for a deployment that wants one.
+ */
+let maxBodyBytes = 0
+
 const RESERVED_KEY_IDS = new Set(['lb', 'llm'])
 
 /**
@@ -290,6 +298,10 @@ export function apply(ctx, config = {}) {
   maxUpstreamRequests = Number.isFinite(config.maxConcurrentRequests) && config.maxConcurrentRequests > 0
     ? Math.floor(config.maxConcurrentRequests)
     : 0
+  // See maxBodyBytes: default 0 keeps the pass-through unlimited.
+  maxBodyBytes = Number.isFinite(config.maxRequestBodyBytes) && config.maxRequestBodyBytes > 0
+    ? Math.floor(config.maxRequestBodyBytes)
+    : 0
   const edgeMode = config.edgeMode !== false
   // The edge is the plugin's own HTTP endpoint. Without a web server there is nothing to
   // register, and a provider row pointing at a dead URL is worse than the adapter route —
@@ -453,6 +465,7 @@ export function apply(ctx, config = {}) {
   let budgetPolling = true
 
   let lastRequest = null
+  let lastRawShape = null
   const log = []
   const note = (entry) => {
     log.push({ at: Date.now(), ...entry })
@@ -1076,7 +1089,9 @@ export function apply(ctx, config = {}) {
     // breaker, and fixing the secret then leaves the pool tripped.
     // MISSING_CREDENTIAL already rests the key; counting it again opens the breaker and
     // fixing the secret then leaves the pool tripped.
-    const globalFault = lastError !== null && lastError.code !== 'STORE_NOT_READY' && lastError.code !== 'MISSING_CREDENTIAL'
+    // INVALID_REQUEST means the caller's body was rejected (a 400), which says nothing about
+    // the keys: counting it let one malformed request trip the breaker for every session.
+    const globalFault = lastError !== null && lastError.code !== 'STORE_NOT_READY' && lastError.code !== 'MISSING_CREDENTIAL' && lastError.code !== 'INVALID_REQUEST'
     if (globalFault) recordFailure(lastError.code)
     else if (lastError === null) recordFailure(null)
     const failure = lastError && lastError.failure ? lastError.failure : null
@@ -2845,10 +2860,10 @@ async function syncProviderRow(action) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
       chunks.push(buffer)
       bytes += buffer.length
-      if (bytes > 64_000) { tooLarge = true; chunks.length = 0 }
+      if (maxBodyBytes > 0 && bytes > maxBodyBytes) { tooLarge = true; chunks.length = 0 }
     })
     request.on('end', () => {
-      if (tooLarge) { finish({ __tooLarge: true }); return }
+      if (tooLarge) { finish({ __tooLarge: true, limit: maxBodyBytes }); return }
       // Decode once: per-chunk decoding turns a split multi-byte character into U+FFFD
       // and silently corrupts a CJK label or secret.
       let raw = ''
@@ -3171,8 +3186,44 @@ async function syncProviderRow(action) {
       }
       const body = await readBody(request)
       if (body === null) { json(response, { error: { message: 'invalid body' } }, 400); return }
+      if (body && body.__tooLarge === true) {
+        json(response, { error: { message: 'request body exceeds ' + maxBodyBytes + ' bytes' } }, 413)
+        return
+      }
+      // Capture the shape BEFORE validation: a body we reject is exactly the interesting one,
+      // and validating first made "messages-required" impossible to diagnose.
+      let captured = null
+      if (config.debug === true) {
+        try {
+          // readBody() already parsed the JSON, so `body` is an object here; a string only
+          // reaches this point from an older host or a test harness.
+          const raw = typeof body === 'string' ? JSON.parse(body) : body
+          captured = {
+            at: Date.now(),
+            bodyType: typeof body,
+            keys: raw && typeof raw === 'object' ? Object.keys(raw).sort() : null,
+            messages: Array.isArray(raw && raw.messages) ? raw.messages.length : null,
+            roles: Array.isArray(raw && raw.messages) ? raw.messages.map((m) => (m && m.role) || '?').slice(0, 8) : null,
+            hasInput: Boolean(raw && Object.prototype.hasOwnProperty.call(raw, 'input')),
+            hasPrompt: Boolean(raw && Object.prototype.hasOwnProperty.call(raw, 'prompt')),
+            stream: Boolean(raw && raw.stream === true),
+          }
+        } catch (error) {
+          captured = { at: Date.now(), parse: 'failed', bodyType: typeof body, error: String(error && error.message || error).slice(0, 60) }
+        }
+        lastRawShape = captured
+      }
       const parsed = requestFromBody(body)
-      if (parsed.ok !== true) { json(response, { error: { message: parsed.reason } }, 400); return }
+      if (parsed.ok !== true) {
+        if (captured !== null) captured.reason = parsed.reason
+        // In debug mode name the fields we actually got: the caller's shape is the only thing
+        // that explains a rejection, and it saves a round trip through /state.
+        const detail = config.debug === true && captured !== null && Array.isArray(captured.keys)
+          ? ' (got: ' + captured.keys.join(',') + ')'
+          : ''
+        json(response, { error: { message: parsed.reason + detail } }, 400)
+        return
+      }
       if (config.debug === true) {
         lastRequest = {
           at: Date.now(),
@@ -3280,6 +3331,7 @@ async function syncProviderRow(action) {
       },
       stickySize: pool.sticky.size,
       upstream: { cap: maxUpstreamRequests, active: upstreamActive, waiting: upstreamWaiters.length },
+      ...(config.debug === true && lastRawShape !== null ? { lastRawShape } : {}),
       // Scrub on the way out: the stored reason comes from a thrown fetch/JSON error, which
       // can embed a URL. The log path already scrubs; this closes the field-level gap.
       budgetPoll: budgetPollState === null ? null : Object.assign({}, budgetPollState, {

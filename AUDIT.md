@@ -3026,3 +3026,26 @@ edge 请求 **200** 且返回正常 completion chunk、熔断 `failures=0`。
 **未完成的验证**：设 `maxConcurrentRequests: 4` 后复测，2 并发与 6 并发仍出现 6–10 次 TRANSPORT，
 而同一时刻单发 23ms 成功 → 失败与并发数无关，更像网关对**连续连接尝试**的限流（当天已发起数百次请求）。
 结论待网络冷却后复测；不要在这一点上继续加压。
+
+### 0.6.41–0.6.45：真机 A1 联调暴露的四个缺陷（2026-11-30）
+
+**真机 A1 结果**：valentines 的 DSH 桌面版里新建对话、选 `ustc-lb`、发「你好」→ **成功**，耗时 46s，
+回复正常。`/state.lastRequest` 显示 `model=deepseek-flash`、`reasoningEffort=high`（与界面 High 一致）、
+`tools=1`、`messageCount=26`、`hasImage=false`；`served` 落在 key `lxy`（14.9s）。
+
+联调过程中暴露并修复的缺陷：
+
+1. **0.6.41–0.6.43 调试用结构抓取**：入口抓取原本写在校验之后，被拒的请求永远抓不到；且 `readBody`
+   已解析 JSON，抓取里再 `JSON.parse` 必然失败。改为直接读对象、抓取放在校验之前，并在 debug 模式下
+   把请求体字段名附在 400 消息里。
+2. **0.6.44 请求体 64 KB 上限**：`readBody` 硬编码 64 KB，DSH 首条消息带 AGENTS.md/skill-catalog/
+   runtime-context 后超限，被当作 `__tooLarge` 丢弃 → 校验层报 `messages-required`，看起来像调用方格式错误。
+   改为**默认不限制**（`maxRequestBodyBytes` 可选），超限返回 413 并说明原因。
+3. **0.6.45 工具定义形状**：pi-ai 传 OpenAI 线上形状 `{type:"function",function:{name,...}}`，`buildBody`
+   只读 `tool.name` → 发出时 `name` 丢失，网关拒绝：`tools[0].function: missing field "name"`。
+   改为两种形状都认（有 `function` 取内层）。
+4. **0.6.45 熔断豁免 400**：请求体不合法（INVALID_REQUEST）不代表 key 坏了；真机上 5 个 400 曾把号池
+   熔断（界面显示「池熔断中：连续失败 5 次」）。现在 400 不再计入熔断。
+
+**已知遗留**：pi-ai 用 `max_completion_tokens` 而非 `max_tokens`，`requestFromBody` 只识别后者 →
+`lastRequest.maxTokens=null`，即界面的 max tokens 设置不会传到上游（网关接受缺省值，故本轮成功）。

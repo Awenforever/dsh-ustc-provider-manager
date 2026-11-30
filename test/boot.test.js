@@ -3123,3 +3123,47 @@ test('maxConcurrentRequests keeps the pool inside the link capacity', async (t) 
     globalThis.fetch = realFetch
   }
 })
+
+test('a prompt larger than 64 KB is accepted', async (t) => {
+  // A real first turn carries the system prompt plus AGENTS.md and the skill catalog and is
+  // easily over 64 KB. A hard-coded 64 KB readBody limit rejected it, and the rejection
+  // surfaced as "messages-required", which looked like the caller's fault.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-big': { displayName: 'big', baseURL: 'https://big.test/', apiKeyEnv: 'USTC_BIG_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_BIG_API_KEY', 'sk-big')
+  const realFetch = globalThis.fetch
+  let upstreamCalls = 0
+  globalThis.fetch = async () => {
+    upstreamCalls += 1
+    return new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    applyRaw(ctx, { keys: [{ id: 'big', label: 'big', credential: 'USTC_BIG_API_KEY' }], managed: true, edgeMode: true })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+    assert.ok(route, 'edge route must exist')
+    const settled = await ctx.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
+    const token = settled && settled.value
+    assert.equal(typeof token, 'string', 'the edge token must be settled')
+    const payload = JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'x'.repeat(200_000) }] })
+    const status = await new Promise((resolve) => {
+      let code = 0
+      route.handler(
+        { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/v1/chat/completions',
+          headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer ' + token },
+          socket: { remoteAddress: '127.0.0.1' },
+          on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+        { writeHead(value) { code = value }, write() {}, end() { resolve(code) }, on() {}, removeListener() {} },
+      )
+    })
+    assert.equal(status, 200, 'a 200 KB prompt must not be refused')
+    assert.ok(upstreamCalls > 0, 'the request must reach the upstream')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+

@@ -93,10 +93,17 @@ export function buildBody(options) {
     body.tool_choice = options.toolChoice
   }
   if (Array.isArray(options.tools) && options.tools.length > 0) {
-    body.tools = options.tools.map((tool) => ({
-      type: 'function',
-      function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-    }))
+    // Two shapes reach this point: the host's own {name, description, parameters} and the
+    // OpenAI wire shape {type:'function', function:{...}} that pi-ai already produced. Only
+    // the inner function is meaningful either way; reading tool.name on the wire shape
+    // emitted "function":{...} with no name, which the gateway rejects as an invalid body.
+    body.tools = options.tools.map((tool) => {
+      const fn = tool && typeof tool.function === 'object' && tool.function !== null ? tool.function : tool
+      return {
+        type: 'function',
+        function: { name: fn.name, description: fn.description, parameters: fn.parameters },
+      }
+    })
   }
   return body
 }
