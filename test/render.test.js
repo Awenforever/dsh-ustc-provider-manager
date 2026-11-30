@@ -98,3 +98,19 @@ test('a null entry in the key list does not blank the page', () => {
   const body = render({ keys: [KEY('ok', { available: true, inflight: 0, concurrency: 8 }), null], extra: { budgetPoll: { ok: true, at: Date.now() } } })
   assert.match(body, /把可用|ok/)
 })
+
+test('marks the key bound to the focused conversation', async () => {
+  const props = {
+    static: true,
+    focusSession: 'sess-42',
+    keys: [
+      { id: 'k1', label: 'k1', credential: 'USTC_K1_API_KEY', enabled: true, state: null },
+      { id: 'k2', label: 'k2', credential: 'USTC_K2_API_KEY', enabled: true, state: null },
+    ],
+    extra: { bindings: { 'sess-42': 'k2' }, stickySize: 1 },
+    message: null,
+  }
+  const html = render(props)
+  assert.match(html, /k2 \*/, 'the key serving the focused conversation must be marked')
+  assert.doesNotMatch(html, /k1 \*/)
+})

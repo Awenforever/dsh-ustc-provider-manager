@@ -3167,3 +3167,58 @@ test('a prompt larger than 64 KB is accepted', async (t) => {
   }
 })
 
+test('the edge forwards the caller body verbatim', async (t) => {
+  // The pool chooses a key; it does not re-author the request. Rebuilding the body from the
+  // fields we model silently dropped max_completion_tokens, store, stream_options and once
+  // the tool names themselves.
+  const { apply: applyRaw } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-raw': { displayName: 'raw', baseURL: 'https://raw.test/', apiKeyEnv: 'USTC_RAW_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_RAW_API_KEY', 'sk-raw')
+  const realFetch = globalThis.fetch
+  let seen = null
+  globalThis.fetch = async (_url, init) => {
+    seen = JSON.parse(String(init && init.body))
+    return new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    applyRaw(ctx, { keys: [{ id: 'raw', label: 'raw', credential: 'USTC_RAW_API_KEY' }], managed: true, edgeMode: true })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+    const settled = await ctx.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
+    const token = settled && settled.value
+    const payload = JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_completion_tokens: 1234,
+      store: false,
+      stream: true,
+      stream_options: { include_usage: true },
+      reasoning_effort: 'high',
+      tool_choice: 'auto',
+      tools: [{ type: 'function', function: { name: 'echo_text', description: 'echo', parameters: { type: 'object', properties: {} } } }],
+      custom_future_field: { keep: 'me' },
+    })
+    await new Promise((resolve) => {
+      route.handler(
+        { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/v1/chat/completions',
+          headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer ' + token },
+          socket: { remoteAddress: '127.0.0.1' },
+          on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+        { writeHead() {}, write() {}, end() { resolve() }, on() {}, removeListener() {} },
+      )
+    })
+    assert.ok(seen !== null, 'the upstream must have been called')
+    assert.equal(seen.max_completion_tokens, 1234, 'max_completion_tokens must survive')
+    assert.equal(seen.store, false, 'store must survive')
+    assert.deepEqual(seen.stream_options, { include_usage: true }, 'stream_options must survive')
+    assert.deepEqual(seen.custom_future_field, { keep: 'me' }, 'unknown fields must survive')
+    assert.equal(seen.tools[0].function.name, 'echo_text', 'tool shapes must stay exactly as sent')
+    assert.equal(seen.reasoning_effort, 'high', 'reasoning_effort must survive')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

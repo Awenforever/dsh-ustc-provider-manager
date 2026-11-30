@@ -577,7 +577,9 @@ export function apply(ctx, config = {}) {
     if (apiKey === undefined) {
       throw new UpstreamError('missing credential ' + key.credential, { code: 'MISSING_CREDENTIAL' })
     }
-    const body = buildBody(options)
+    // Edge requests carry the caller's own JSON: forward it unchanged. Adapter requests are
+    // built here because the host hands us structured options instead.
+    const body = options.rawBody !== undefined && options.rawBody !== null ? options.rawBody : buildBody(options)
     const state = { indexHint: Date.now(), blocks: null, usage: undefined, finishReason: null, sawFinish: false, sawDone: false }
     const meta = { sawDone: false, sawEof: false }
     try {
@@ -3330,6 +3332,19 @@ async function syncProviderRow(action) {
         at: pool.lastMigration.at,
       },
       stickySize: pool.sticky.size,
+      // Which key each conversation is bound to. The card marks the focused conversation's key,
+      // and the only way a client plugin can know that conversation is its own session id.
+      // Capped: the table can hold every conversation ever seen.
+      bindings: (() => {
+        const out = {}
+        let taken = 0
+        for (const [session, key] of pool.sticky) {
+          if (taken >= 200) break
+          out[session] = key
+          taken += 1
+        }
+        return out
+      })(),
       upstream: { cap: maxUpstreamRequests, active: upstreamActive, waiting: upstreamWaiters.length },
       ...(config.debug === true && lastRawShape !== null ? { lastRawShape } : {}),
       // Scrub on the way out: the stored reason comes from a thrown fetch/JSON error, which

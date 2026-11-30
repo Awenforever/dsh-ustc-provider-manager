@@ -3049,3 +3049,19 @@ edge 请求 **200** 且返回正常 completion chunk、熔断 `failures=0`。
 
 **已知遗留**：pi-ai 用 `max_completion_tokens` 而非 `max_tokens`，`requestFromBody` 只识别后者 →
 `lastRequest.maxTokens=null`，即界面的 max tokens 设置不会传到上游（网关接受缺省值，故本轮成功）。
+
+### 0.6.46–0.6.47：透传 body + 按会话焦点标 key（2026-11-30）
+
+**0.6.46（遵循「最少侵入原生路径」）**：edge 不再用 `buildBody` 重建请求，而是**原样转发调用方 JSON**，
+只做选 key / 换凭据 / 记账。之前重建导致 `max_completion_tokens`、`store`、`stream_options` 等未建模字段被丢弃，
+工具名丢失（0.6.45）也是同一类问题的表现。新增测试「the edge forwards the caller body verbatim」：
+未知字段、`max_completion_tokens`、`stream_options`、OpenAI 形状工具必须逐字保留；已验证判别力（改回重建即红）。
+adapter 模式仍走 `buildBody`（宿主给的是结构化 options，没有原始 body）。
+
+**0.6.47（卡片标当前会话的 key）**：用户指出额度插件 v1.3.37 的卡片本来就会按会话焦点标 key。
+做法核实：额度插件在 `conversation.composer.dock` 渲染隐藏探针，用 document 级 focusin/pointerdown +
+共同祖先深度解析出当前会话。号池卡片此前只有 `settings.section`，拿不到会话上下文。
+现已照样实现：探针 + 同一套解析器，`/state.bindings`（会话 → key，上限 200 条）供客户端查表，
+卡片在焦点会话绑定的 key 后显示 `*`。新增渲染测试（`focusSession` + `bindings` → `k2 *`）。
+
+单测 210 → **212**。

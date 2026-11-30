@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.45';
+    const VERSION = '0.6.47';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -143,6 +143,104 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       return parts.length > 0 ? parts.join(' · ') : '—';
     }
 
+
+  // Which conversation is focused? The host does not expose it, so each pane's composer dock
+  // renders a hidden marker with its session id and a document-level resolver picks the pane
+  // that contains the focused element. Same technique dsh-ustc-quota uses for its star.
+  let activeSessionId = null
+  const activeSessionListeners = new Set()
+  const sessionProbes = new Map()
+  let probeListening = false
+  let probeObserver = null
+
+  function setActiveSession(id) {
+    if (activeSessionId === id) return
+    activeSessionId = id
+    for (const listener of activeSessionListeners) listener()
+  }
+  function subscribeActiveSession(listener) {
+    activeSessionListeners.add(listener)
+    return () => activeSessionListeners.delete(listener)
+  }
+  function nearestCommonAncestor(a, b) {
+    const seen = new Set()
+    for (let node = a; node; node = node.parentElement) seen.add(node)
+    for (let node = b; node; node = node.parentElement) if (seen.has(node)) return node
+    return null
+  }
+  function elementDepth(node) {
+    let depth = 0
+    for (let current = node; current; current = current.parentElement) depth += 1
+    return depth
+  }
+  function hasOtherSessionMarker(container, sessionId) {
+    for (const [otherId, markers] of sessionProbes) {
+      if (otherId === sessionId) continue
+      for (const marker of markers) if (container.contains(marker)) return true
+    }
+    return false
+  }
+  function resolveSessionForTarget(target) {
+    if (!target || target.nodeType !== 1 || typeof document === 'undefined') return null
+    let best = null
+    for (const [id, markers] of sessionProbes) {
+      for (const marker of markers) {
+        const common = nearestCommonAncestor(marker, target)
+        if (!common || common === document.body || common === document.documentElement) continue
+        if (hasOtherSessionMarker(common, id)) continue
+        const depth = elementDepth(common)
+        if (!best || depth > best.depth) best = { id, depth }
+      }
+    }
+    return best ? best.id : null
+  }
+  function findExplicitFocusedSession() {
+    for (const [id, markers] of sessionProbes) {
+      for (const marker of markers) {
+        for (let node = marker.parentElement; node && node !== document.body; node = node.parentElement) {
+          const focused = node.getAttribute && node.getAttribute('data-focused')
+          const selected = node.getAttribute && node.getAttribute('aria-selected')
+          if (focused === 'true' || selected === 'true') return id
+        }
+      }
+    }
+    return null
+  }
+  function handleSessionFocusEvent(event) {
+    const id = resolveSessionForTarget(event.target)
+    if (id) setActiveSession(id)
+  }
+  function ensureProbeListeners() {
+    if (probeListening || typeof document === 'undefined') return
+    probeListening = true
+    document.addEventListener('focusin', handleSessionFocusEvent, true)
+    document.addEventListener('pointerdown', handleSessionFocusEvent, true)
+    if (typeof MutationObserver !== 'undefined') {
+      probeObserver = new MutationObserver(() => {
+        const explicit = findExplicitFocusedSession()
+        if (explicit) setActiveSession(explicit)
+      })
+      probeObserver.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-focused', 'aria-selected'] })
+    }
+  }
+  function SessionProbe(props) {
+    const id = props && typeof props.sessionId === 'string' ? props.sessionId : null
+    const ref = React.useRef(null)
+    React.useEffect(() => {
+      if (id === null || ref.current === null) return undefined
+      const node = ref.current
+      let markers = sessionProbes.get(id)
+      if (markers === undefined) { markers = new Set(); sessionProbes.set(id, markers) }
+      markers.add(node)
+      ensureProbeListeners()
+      return () => {
+        const set = sessionProbes.get(id)
+        if (set !== undefined) { set.delete(node); if (set.size === 0) sessionProbes.delete(id) }
+      }
+    }, [id])
+    return h('span', { ref, 'data-ustc-pool-session': id || '', style: { display: 'none' } })
+  }
+
     function SettingsSection(props) {
       // The host passes no props. A test may pass {static:true, keys, extra, message,…} to
       // render a specific state without faking the polling loop (a fake loop once made the
@@ -156,7 +254,9 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       const [busy, setBusy] = React.useState(false);
       const [pendingId, setPendingId] = React.useState(null);
       const [message, setMessage] = React.useState(fixed ? (fixed.message ?? null) : null);
-      const [readFailed, setReadFailed] = React.useState(fixed ? fixed.readFailed === true : false);
+      const [readFailed, setReadFailed] = React.useState(fixed ? fixed.readFailed === true : false)
+      const [focusSession, setFocusSession] = React.useState(fixed && typeof fixed.focusSession === 'string' ? fixed.focusSession : activeSessionId)
+      React.useEffect(() => subscribeActiveSession(() => setFocusSession(activeSessionId)), []);
       const [stateStale, setStateStale] = React.useState(fixed ? fixed.stateStale === true : false);
       const alive = React.useRef(true);
       const seq = React.useRef(0);
@@ -203,6 +303,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
             admission: stateBody.admission || null,
             migration: stateBody.migration || null,
             stickySize: stateBody.stickySize ?? null,
+        bindings: stateBody.bindings && typeof stateBody.bindings === 'object' ? stateBody.bindings : null,
             budgetPoll: stateBody.budgetPoll || null,
             // The version the HOST is running: /state.version is the only way to notice a
             // client/host drift after a partial deploy.
@@ -355,6 +456,10 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
           + (admission.tier ? ' · tier ' + admission.tier : ''))
         : null
 
+      const bindings = (extra && extra.bindings && typeof extra.bindings === 'object') ? extra.bindings : null
+      const focusKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string'
+        ? bindings[focusSession]
+        : null
       const rows = keyList.map((key) => {
         const state = key.state || null;
         const load = pressure(state)
@@ -370,7 +475,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
               },
               h('span', { style: STYLE.dot(tone) }),
               state && state.hardBlocked ? statusText(state) : load.label + ' ' + load.inflight + '/' + load.cap),
-              h('span', { title: key.id, style: { fontWeight: 600 } }, key.label || key.id))),
+              h('span', { title: key.id, style: { fontWeight: 600 } }, (key.label || key.id) + (focusKey === key.id ? ' *' : '')))),
           h('td', { style: STYLE.td }, key.credential || '—'),
           h('td', { style: Object.assign({}, STYLE.td, { whiteSpace: 'nowrap' }) }, statusText(state)),
           h('td', { style: STYLE.td, title: '带 * 的是当前生效窗口' }, windowsText(state)),
@@ -498,6 +603,11 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
     return {
       inject: ['slots'],
       apply(ctx) {
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'ustc-pool-session-probe',
+          order: -999,
+        }, SessionProbe));
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: NS,

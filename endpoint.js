@@ -16,6 +16,11 @@ export function requestFromBody(body) {
     ok: true,
     options: {
       model: body.model,
+      // The caller's body, forwarded verbatim by the edge path. Rebuilding it from the fields
+      // below drops everything the pool does not model (max_completion_tokens, store,
+      // stream_options, response_format, ...) and once mangled tool names. The pool's job is
+      // choosing a key, not re-authoring the request.
+      rawBody: body,
       messages,
       maxTokens: Number.isFinite(body.max_tokens) ? body.max_tokens : (Number.isFinite(body.max_output_tokens) ? body.max_output_tokens : undefined),
       // Passed through verbatim: the pool must not reinterpret what the caller asked for.
