@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.54';
+    const VERSION = '0.6.55';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -303,7 +303,10 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       }, [])
       const list = Array.isArray(keys) ? keys : []
       const bindings = state && state.bindings && typeof state.bindings === 'object' ? state.bindings : null
-      const focusKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string' ? bindings[focusSession] : null
+      const boundKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string' ? bindings[focusSession] : null
+      const lastKey = state && state.lastServed && typeof state.lastServed.key === 'string' ? state.lastServed.key : null
+      const focusKey = boundKey !== null ? boundKey : lastKey
+      const focusWhy = boundKey !== null ? '当前对话正在使用' : lastKey !== null ? '最近一次请求使用' : ''
       const usable = list.filter((key) => !(key.state && key.state.hardBlocked)).length
       const fuse = state && state.fuse ? state.fuse : null
       const fuseColor = fuse === null ? COLOR.idle
@@ -355,7 +358,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
           style: Object.assign({}, { display: 'flex', alignItems: 'center', gap: 6 }, key.enabled === false ? { opacity: 0.45 } : {}),
         },
         h('span', { style: STYLE.dot(tone) }),
-        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        h('span', { title: focusKey === key.id ? focusWhy : key.id, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
           (key.label || key.id) + (focusKey === key.id ? ' *' : '')),
         h('span', { style: { marginLeft: 'auto', color: COLOR.muted, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
           key.enabled === false ? '停用' : (blocked ? '—' : load.inflight + '/' + load.cap) + (worst === null ? '' : ' · ' + worst + '%')))
@@ -426,6 +429,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
             migration: stateBody.migration || null,
             stickySize: stateBody.stickySize ?? null,
         bindings: stateBody.bindings && typeof stateBody.bindings === 'object' ? stateBody.bindings : null,
+        lastServed: stateBody.lastServed && typeof stateBody.lastServed === 'object' ? stateBody.lastServed : null,
             budgetPoll: stateBody.budgetPoll || null,
             // The version the HOST is running: /state.version is the only way to notice a
             // client/host drift after a partial deploy.
@@ -579,9 +583,15 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
         : null
 
       const bindings = (extra && extra.bindings && typeof extra.bindings === 'object') ? extra.bindings : null
-      const focusKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string'
+      const boundKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string'
         ? bindings[focusSession]
         : null
+      // Edge requests carry no conversation id (pi-ai sends only user-agent), so a
+      // conversation-to-key binding usually does not exist. The key that served the most
+      // recent request is the closest truthful signal, and the tooltip says which one it is.
+      const lastKey = extra && extra.lastServed && typeof extra.lastServed.key === 'string' ? extra.lastServed.key : null
+      const focusKey = boundKey !== null ? boundKey : lastKey
+      const focusWhy = boundKey !== null ? '当前对话正在使用' : lastKey !== null ? '最近一次请求使用' : ''
       const rows = keyList.map((key) => {
         const state = key.state || null
         const load = pressure(state)

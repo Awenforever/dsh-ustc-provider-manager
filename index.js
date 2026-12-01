@@ -466,6 +466,7 @@ export function apply(ctx, config = {}) {
 
   let lastRequest = null
   let lastRawShape = null
+  let lastServed = null
   const log = []
   const note = (entry) => {
     log.push({ at: Date.now(), ...entry })
@@ -936,6 +937,9 @@ export function apply(ctx, config = {}) {
         recordSuccess()
         pool.clearKeyError(key.id)
         note({ kind: 'served', rid, scope, key: key.id, elapsedMs: Date.now() - startedAt })
+        // Edge requests carry no conversation id, so the last served key is the only
+        // truthful "who is working right now" signal the card can show.
+        lastServed = { key: key.id, at: Date.now(), scope }
         // Only a conversation without a live binding adopts this key; a borrow or a
         // transient-failure retry returns to its original, cache-warm key.
         if (scope !== null) {
@@ -3346,6 +3350,7 @@ async function syncProviderRow(action) {
         return out
       })(),
       upstream: { cap: maxUpstreamRequests, active: upstreamActive, waiting: upstreamWaiters.length },
+      lastServed: lastServed === null ? null : Object.assign({}, lastServed),
       ...(config.debug === true && lastRawShape !== null ? { lastRawShape } : {}),
       // Scrub on the way out: the stored reason comes from a thrown fetch/JSON error, which
       // can embed a URL. The log path already scrubs; this closes the field-level gap.

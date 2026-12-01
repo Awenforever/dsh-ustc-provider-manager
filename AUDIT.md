@@ -3140,3 +3140,16 @@ panel-dock 说明：它不替换 `sidebar.footer.action`，而是**额外注册�
 侧栏为 deck（堆叠）模式（底部有上下箭头胶囊），后排卡片只露出标题条，前排完整——与 panel-dock 的说法一致。
 
 测试：render/render-live 的 harness 补上 `ctx.effect` 与 timers（新代码用 effect 注册 dock 卡）。单测 214 保持不变。
+
+### 0.6.55：侧栏卡片的星号改为「最近一次请求使用的 key」（2026-12-01）
+
+用户反馈：侧栏卡片没有给「当前对话正在用的 key」标星。
+
+核查结论（不可观测）：edge 模式下 DSH/pi-ai **不发送任何会话标识**——
+`@deepseek-ai/dsh-llm` 的 `attributionHeaders()` 只返回 `user-agent`，请求头无 session id；
+抓到的请求体字段为 `max_completion_tokens, messages, model, reasoning_effort, store, stream, stream_options, tools`，
+也没有 `user` 字段。因此服务端的 `sticky`（会话 → key）在 edge 模式恒为空，`/state.bindings` 一直是 0。
+
+修法：`/state.lastServed` 暴露最近一次成功请求使用的 key；卡片与设置表格优先用 `bindings[focus]`
+（将来若宿主下发会话标识则自动生效），否则回落到 `lastServed`，并在 tooltip 里区分
+「当前对话正在使用」与「最近一次请求使用」，不假装知道对话归属。
