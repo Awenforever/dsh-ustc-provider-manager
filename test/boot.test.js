@@ -3222,3 +3222,56 @@ test('the edge forwards the caller body verbatim', async (t) => {
     globalThis.fetch = realFetch
   }
 })
+
+test('the llm/stream hook recovers the conversation for an edge request', async (t) => {
+  // The edge is a plain HTTP provider and DSH sends no session id on the wire. The host does
+  // emit llm/stream in this process with options.sessionId, and both sides see the same user
+  // text, so the conversation is recovered by fingerprint instead of being unknowable.
+  const { apply: applyRaw, requestFingerprint } = await import('../index.js')
+  const rows = [{ entry: { options: { name: '@deepseek-ai/dsh-llm-pi-ai', config: {} } },
+    override: { providers: { 'ustc-h1': { displayName: 'h1', baseURL: 'https://hook.test/', apiKeyEnv: 'USTC_H1_API_KEY' } } } }]
+  const ctx = stubContext(rows)
+  t.after(() => ctx.disposeAll())
+  ctx.credentials.set('USTC_H1_API_KEY', 'sk-h1')
+  const hooks = []
+  ctx.on = (event, fn) => { if (event === 'llm/stream') hooks.push(fn); return () => {} }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  try {
+    applyRaw(ctx, { keys: [{ id: 'h1', label: 'h1', credential: 'USTC_H1_API_KEY' }], managed: true, edgeMode: true })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    assert.equal(hooks.length, 1, 'the llm/stream hook must be registered')
+    // Harness shape: content as blocks.
+    hooks[0]({ provider: 'ustc-lb', model: 'deepseek-flash', sessionId: 'session-hook-1', messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }] }, () => null)
+    const route = ctx.routes.get('/plugins/dsh-ustc-provider-manager/v1/chat/completions')
+    const settled = await ctx.credentials.resolve('USTC_POOL_LB_EDGE_TOKEN')
+    const token = settled && settled.value
+    // Wire shape: content as a plain string, same text.
+    const payload = JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: '你好' }] })
+    const status = await new Promise((resolve) => {
+      let code = 0
+      route.handler(
+        { method: 'POST', url: '/plugins/dsh-ustc-provider-manager/v1/chat/completions',
+          headers: { host: '127.0.0.1:1', 'content-type': 'application/json', authorization: 'Bearer ' + token },
+          socket: { remoteAddress: '127.0.0.1' },
+          on(event, handler) { if (event === 'data') handler(Buffer.from(payload)); if (event === 'end') handler() } },
+        { writeHead(value) { code = value }, write() {}, end() { resolve(code) }, on() {}, removeListener() {} },
+      )
+    })
+    assert.equal(status, 200)
+    const stateRoute = ctx.routes.get('/plugins/dsh-ustc-provider-manager/state')
+    const text = await new Promise((resolve) => {
+      let body = ''
+      stateRoute.handler(
+        { method: 'GET', url: '/plugins/dsh-ustc-provider-manager/state', headers: { host: '127.0.0.1:1' }, socket: { remoteAddress: '127.0.0.1' }, on() {} },
+        { writeHead() {}, write(chunk) { body += String(chunk) }, end(chunk) { if (chunk !== undefined) body += String(chunk); resolve(body) }, on() {}, removeListener() {} },
+      )
+    })
+    const state = JSON.parse(text)
+    assert.equal(state.bindings['session-hook-1'], 'h1', 'the conversation must be bound to the key that served it, got ' + JSON.stringify(state.bindings))
+    assert.equal(requestFingerprint('m', [{ role: 'user', content: [{ type: 'text', text: 'a' }] }]), requestFingerprint('m', [{ role: 'user', content: 'a' }]))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

@@ -12,12 +12,75 @@ import { buildBody, postStream, translateChunk, UpstreamError } from './upstream
 import { requestFromBody, chunksFromInternal, finalChunk, sseFrame, SSE_DONE } from './endpoint.js'
 import { VERSION } from './version.js'
 import { networkInterfaces } from 'node:os'
+import { createHash } from 'node:crypto'
 
 function ownedNetworkInterfaces() {
   return networkInterfaces()
 }
 
 const ROUTE = '/plugins/dsh-ustc-provider-manager'
+
+/**
+ * The edge is a plain HTTP provider: DSH sends no conversation id with the request, so a
+ * conversation-to-key binding cannot be observed from the wire alone. The host does emit
+ * `llm/stream` (a waterfall) for every model call in this same process, and that carries
+ * `options.sessionId`. Both surfaces see the same user text, so the session is recovered by
+ * fingerprinting the request and joining the two observations.
+ */
+const PENDING_SESSION_TTL_MS = 120_000
+const PENDING_SESSION_MAX = 500
+const pendingSessions = new Map()
+
+function messageText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts = []
+  for (const part of content) {
+    if (part === null || typeof part !== 'object') continue
+    if (typeof part.text === 'string') parts.push(part.text)
+  }
+  return parts.join('')
+}
+
+export function requestFingerprint(model, messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return null
+  // The last user turn is what both shapes preserve: the harness keeps content as blocks,
+  // the wire body may already be a string, and the system prompt is assembled differently
+  // on each side, so only this part can be compared reliably.
+  let lastUser = null
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message && message.role === 'user') { lastUser = message; break }
+  }
+  if (lastUser === null) return null
+  const text = messageText(lastUser.content).trim()
+  if (text === '') return null
+  return createHash('sha256').update(String(model || '') + '\u0000' + text).digest('hex')
+}
+
+function rememberPendingSession(fingerprint, sessionId) {
+  if (fingerprint === null || typeof sessionId !== 'string' || sessionId === '') return
+  const now = Date.now()
+  if (pendingSessions.size >= PENDING_SESSION_MAX) {
+    for (const [key, pendingEntry] of pendingSessions) {
+      if (now - pendingEntry.at > PENDING_SESSION_TTL_MS) pendingSessions.delete(key)
+    }
+    if (pendingSessions.size >= PENDING_SESSION_MAX) {
+      const oldest = pendingSessions.keys().next()
+      if (!oldest.done) pendingSessions.delete(oldest.value)
+    }
+  }
+  pendingSessions.set(fingerprint, { sessionId, at: now })
+}
+
+export function takePendingSession(fingerprint) {
+  if (fingerprint === null) return null
+  const entry = pendingSessions.get(fingerprint)
+  if (entry === undefined) return null
+  pendingSessions.delete(fingerprint)
+  if (Date.now() - entry.at > PENDING_SESSION_TTL_MS) return null
+  return entry.sessionId
+}
 
 /**
  * Which pool key does one quota-snapshot entry describe?
@@ -2162,7 +2225,20 @@ async function syncProviderRow(action) {
     // rejects a duplicate provider id for the whole group and pi-ai would lose its routes.
     let registration = null
     let cancelled = false
-    if (edgeMode && !edgeServed()) {
+    // Observation only: the host's waterfall for every model call carries the session id, and
+  // this plugin serves the pool as an HTTP provider that does not. Remember it for a short
+  // while so the edge handler can join the two by request fingerprint.
+  if (typeof ctx.on === 'function') {
+    ctx.on('llm/stream', (options, next) => {
+      try {
+        if (options && options.provider === PROVIDER) {
+          rememberPendingSession(requestFingerprint(options.model, options.messages), options.sessionId)
+        }
+      } catch { /* an observation must never break a model call */ }
+      return next()
+    })
+  }
+  if (edgeMode && !edgeServed()) {
       edgeActive = false
       note({ kind: 'edge-unavailable', reason: 'no-webServer-adapter-fallback' })
     }
@@ -3230,10 +3306,15 @@ async function syncProviderRow(action) {
         json(response, { error: { message: parsed.reason + detail } }, 400)
         return
       }
+      // Recover the conversation this request belongs to. `llm/stream` saw the session id a
+      // moment ago; the fingerprint ties this HTTP body to that observation.
+      const pendingSession = takePendingSession(requestFingerprint(parsed.options.model, parsed.options.messages))
+      if (pendingSession !== null) parsed.options.sessionId = pendingSession
       if (config.debug === true) {
         lastRequest = {
           at: Date.now(),
           model: parsed.options.model,
+          sessionId: pendingSession,
           maxTokens: parsed.options.maxTokens ?? null,
           reasoningEffort: parsed.options.reasoningEffort ?? null,
           reasoning: parsed.options.reasoning ?? null,

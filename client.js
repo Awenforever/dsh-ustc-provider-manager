@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.55';
+    const VERSION = '0.6.57';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -143,6 +143,13 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       if (state.budgetFreshness === 'stale') return '额度数据过期';
       if (state.budgetFreshness === 'unknown') return '额度未知';
       return '可用';
+    }
+
+    function bindingFor(bindings, session) {
+      if (bindings === null || typeof bindings !== 'object' || typeof session !== 'string') return null
+      if (typeof bindings[session] === 'string') return bindings[session]
+      const alt = session.indexOf('session-') === 0 ? session.slice(8) : 'session-' + session
+      return typeof bindings[alt] === 'string' ? bindings[alt] : null
     }
 
     function windowsText(state) {
@@ -303,7 +310,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       }, [])
       const list = Array.isArray(keys) ? keys : []
       const bindings = state && state.bindings && typeof state.bindings === 'object' ? state.bindings : null
-      const boundKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string' ? bindings[focusSession] : null
+      const boundKey = bindingFor(bindings, focusSession)
       const lastKey = state && state.lastServed && typeof state.lastServed.key === 'string' ? state.lastServed.key : null
       const focusKey = boundKey !== null ? boundKey : lastKey
       const focusWhy = boundKey !== null ? '当前对话正在使用' : lastKey !== null ? '最近一次请求使用' : ''
@@ -583,9 +590,7 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
         : null
 
       const bindings = (extra && extra.bindings && typeof extra.bindings === 'object') ? extra.bindings : null
-      const boundKey = bindings !== null && focusSession !== null && typeof bindings[focusSession] === 'string'
-        ? bindings[focusSession]
-        : null
+      const boundKey = bindingFor(bindings, focusSession)
       // Edge requests carry no conversation id (pi-ai sends only user-agent), so a
       // conversation-to-key binding usually does not exist. The key that served the most
       // recent request is the closest truthful signal, and the tooltip says which one it is.
