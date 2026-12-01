@@ -25,6 +25,8 @@ function loadSection() {
     fetch: async () => { throw new Error('the static render must not fetch') },
     setInterval: () => 0,
     clearInterval: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
   }
   vm.runInNewContext(source, sandbox)
   assert.ok(factory, 'the module factory must register')
@@ -47,7 +49,13 @@ const registrations = new Map()
 function load() {
   if (section !== null) return section
   const plugin = loadSection()
-  plugin.apply({ slots: { inject: (_name, fn) => fn(), register: (meta, component) => { registrations.set(meta.name, component); section = component } } })
+  plugin.apply({
+    effect: (fn) => { fn(); return () => {} },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register: (meta, component) => { registrations.set(meta.name, component); section = component; return () => {} },
+    },
+  })
   assert.equal(typeof section, 'function', 'the section component must be registered')
   return section
 }

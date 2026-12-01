@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.51';
+    const VERSION = '0.6.54';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -283,8 +283,10 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
         let alive = true
         const load = async () => {
           try {
-            const keysBody = await call(KEYS_ENDPOINT, { headers: withToken({}) })
-            const stateBody = await call(STATE_ENDPOINT)
+            // These are read-only loopback routes; the settings section adds the admin token
+            // for remote administration, but the card only needs to read.
+            const keysBody = await fetchJson(KEYS_ENDPOINT)
+            const stateBody = await fetchJson(STATE_ENDPOINT)
             if (!alive) return
             setKeys(Array.isArray(keysBody.keys) ? keysBody.keys : [])
             setState(stateBody)
@@ -336,8 +338,8 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
             lineHeight: 'var(--pd-header-title-line-height, 1.2)',
           },
         }, 'USTC 号池'),
-        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: COLOR.muted }, title: failed ? failedReason : undefined },
-          failed ? '读取失败' : list.length === 0 ? '未配置' : usable + '/' + list.length))
+        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: COLOR.muted, maxWidth: '60%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: failed ? failedReason : undefined },
+          failed ? '读取失败：' + (failedReason || '未知') : list.length === 0 ? '未配置' : usable + '/' + list.length))
       if (list.length === 0) {
         return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, padding: 0, margin: 0, width: '100%', minWidth: 0, boxSizing: 'border-box' } }, header)
       }
@@ -729,11 +731,60 @@ const budget = extra && extra.budgetPoll ? extra.budgetPoll : null
           id: 'ustc-pool-session-probe',
           order: -999,
         }, SessionProbe));
-        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-          name: 'sidebar.footer.action',
-          id: 'ustc-pool-card',
-          order: 10,
-        }, PoolCard));
+        // The panel dock draws an absolutely positioned overlay over this slot's area, so a
+        // plain sidebar entry ends up underneath it and looks missing. Register with the dock
+        // when it exists (it carries side switching, stacking, theme variables and header
+        // alignment) and keep the plain entry only as a fallback for hosts without the dock.
+        let nativeDispose = null
+        ctx.slots.inject('sidebar.footer.action', () => {
+          nativeDispose = ctx.slots.register({
+            name: 'sidebar.footer.action',
+            id: 'ustc-pool-card',
+            order: 10,
+          }, PoolCard)
+          return nativeDispose
+        });
+        ctx.effect(() => {
+          let dispose = null
+          let disposed = false
+          let timer = 0
+          let attempts = 0
+          const register = () => {
+            const dock = typeof window === 'undefined' ? null : window.__dshPanelDock
+            if (!dock) {
+              // The dock is optional. Retry briefly, then stop waking the CPU.
+              attempts += 1
+              if (attempts > 40) return
+              timer = setTimeout(register, attempts <= 20 ? 250 : 2_000)
+              return
+            }
+            if (disposed) return
+            try {
+              dispose = dock.define({
+                id: 'ustc-pool',
+                title: 'USTC 号池',
+                order: 10,
+                side: 'left',
+                // Below ~230px the load column starts wrapping; the dock promises not to go
+                // narrower and only takes the difference from the conversation.
+                minWidth: 230,
+                height: 'auto',
+                component: (props) => h(PoolCard, props || {}),
+              })
+              // The native entry is now covered by the dock overlay; drop it so it cannot be
+              // counted as a stray sibling or double-render.
+              if (typeof nativeDispose === 'function') { nativeDispose(); nativeDispose = null }
+            } catch (error) {
+              console.error('dsh-ustc-provider-manager: dock registration failed', error)
+            }
+          }
+          register()
+          return () => {
+            disposed = true
+            if (timer) clearTimeout(timer)
+            if (typeof dispose === 'function') dispose()
+          }
+        }, 'dsh-ustc-provider-manager: dock card')
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: NS,

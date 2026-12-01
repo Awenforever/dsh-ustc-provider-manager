@@ -3124,3 +3124,19 @@ panel-dock 1.0.34 修正了上一轮的结论：frame 是唯一的外框内边�
 
 **真机遗留（待 panel-dock 回复）**：侧栏底部只看到 Memory 卡与 dsh-ustc-quota 的卡，且两张卡互相压住；
 本插件注册的 `ustc-pool-card`（list 槽位、order 10）没有出现。已把卡片特征与槽位信息发给 panel-dock 复核。
+
+### 0.6.52–0.6.54：接入 panel-dock（卡片终于在真机可见）（2026-12-01）
+
+panel-dock 说明：它不替换 `sidebar.footer.action`，而是**额外注册一个绝对定位浮层**（id panel-dock-left，order 900）
+盖住同区域的兄弟条目 → 我们原来注册的原生条目被压在下面，看起来「没出现」。
+
+- 0.6.52：按 `window.__dshPanelDock.define({id,title,order,side,minWidth,height,component})` 注册 dock 卡（id ustc-pool，
+  order 10，side left，minWidth 230，height auto），并保留原生槽位作为无 dock 时的兜底；dock 注册成功后主动 dispose 原生条目。
+- 0.6.53：卡片报「读取失败」，把失败原因显示到卡片上（不再静默）。真机截图显示 `call is not defined`。
+- 0.6.54：根因——`call`/`withToken` 定义在 SettingsSection 内部，模块级的 PoolCard 看不到。
+  卡片改为直接用模块级 `fetchJson` 读 `/keys` 与 `/state`（只读路由，不需要管理令牌）。
+
+真机结果（valentines，0.6.54）：卡片出现并显示 `USTC 号池 5/5`；
+侧栏为 deck（堆叠）模式（底部有上下箭头胶囊），后排卡片只露出标题条，前排完整——与 panel-dock 的说法一致。
+
+测试：render/render-live 的 harness 补上 `ctx.effect` 与 timers（新代码用 effect 注册 dock 卡）。单测 214 保持不变。

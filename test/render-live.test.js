@@ -126,7 +126,10 @@ function mount(options) {
   vm.runInNewContext(source, sandbox)
   assert.ok(factory, 'the module factory must register')
   const plugin = factory((name) => (name === 'react' ? React : {}))
-  plugin.apply({ slots: { inject: (_name, fn) => fn(), register: (_meta, component) => { section = component } } })
+  plugin.apply({
+    effect: (fn) => { fn(); return () => {} },
+    slots: { inject: (_name, fn) => fn(), register: (_meta, component) => { section = component; return () => {} } },
+  })
   const runtime = createRuntime((props) => section(props))
   return { runtime, calls, render: () => runtime.flush(), dispose: () => runtime.dispose() }
 }
