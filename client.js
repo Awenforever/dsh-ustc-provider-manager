@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const NS = 'dsh-ustc-provider-manager';
-    const VERSION = '0.6.49';
+    const VERSION = '0.6.51';
     const STATE_ENDPOINT = '/plugins/dsh-ustc-provider-manager/state';
     const KEYS_ENDPOINT = '/plugins/dsh-ustc-provider-manager/keys';
     const KEY_ENDPOINT = '/plugins/dsh-ustc-provider-manager/key';
@@ -275,6 +275,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
       const [keys, setKeys] = React.useState(fixed && Array.isArray(fixed.keys) ? fixed.keys : null)
       const [state, setState] = React.useState(fixed ? (fixed.state ?? null) : null)
       const [failed, setFailed] = React.useState(fixed ? fixed.failed === true : false)
+      const [failedReason, setFailedReason] = React.useState(fixed && typeof fixed.failedReason === 'string' ? fixed.failedReason : '')
       const [focusSession, setFocusSession] = React.useState(fixed && typeof fixed.focusSession === 'string' ? fixed.focusSession : activeSessionId)
       React.useEffect(() => subscribeActiveSession(() => setFocusSession(activeSessionId)), [])
       React.useEffect(() => {
@@ -288,7 +289,11 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
             setKeys(Array.isArray(keysBody.keys) ? keysBody.keys : [])
             setState(stateBody)
             setFailed(false)
-          } catch { if (alive) setFailed(true) }
+          } catch (error) {
+            if (!alive) return
+            setFailed(true)
+            setFailedReason(String(error && (error.reason || error.message) || error).slice(0, 120))
+          }
         }
         void load()
         const timer = setInterval(load, 30_000)
@@ -303,13 +308,38 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
         : fuse.blocked ? COLOR.danger
           : fuse.failures > 0 ? COLOR.warn
             : COLOR.ok
-      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
-        h('span', { style: STYLE.dot(fuseColor) }),
-        h('span', null, 'USTC 号池'),
-        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: COLOR.muted } },
+      const header = h('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: 'var(--pd-header-gap, 6px)',
+          marginBottom: 'var(--pd-header-margin-bottom, 6px)',
+          fontWeight: 600,
+        },
+      },
+        // A fixed icon box keeps the header baseline identical to the other cards; the dot
+        // is 6px, so it is centred inside the box instead of pushing the text down.
+        h('span', {
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 'var(--pd-header-icon, 14px)',
+            height: 'var(--pd-header-icon, 14px)',
+            flex: '0 0 auto',
+          },
+        }, h('span', { style: STYLE.dot(fuseColor) })),
+        h('span', {
+          style: {
+            fontSize: 'var(--pd-header-title-size, 13px)',
+            fontWeight: 'var(--pd-header-title-weight, 700)',
+            lineHeight: 'var(--pd-header-title-line-height, 1.2)',
+          },
+        }, 'USTC 号池'),
+        h('span', { style: { marginLeft: 'auto', fontWeight: 400, color: COLOR.muted }, title: failed ? failedReason : undefined },
           failed ? '读取失败' : list.length === 0 ? '未配置' : usable + '/' + list.length))
       if (list.length === 0) {
-        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, padding: '6px 8px' } }, header)
+        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, padding: 0, margin: 0, width: '100%', minWidth: 0, boxSizing: 'border-box' } }, header)
       }
       const rows = list.map((key) => {
         const keyState = key.state || null
@@ -328,7 +358,7 @@ const IMPORT_ENDPOINT = '/plugins/dsh-ustc-provider-manager/import';
         h('span', { style: { marginLeft: 'auto', color: COLOR.muted, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
           key.enabled === false ? '停用' : (blocked ? '—' : load.inflight + '/' + load.cap) + (worst === null ? '' : ' · ' + worst + '%')))
       })
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, padding: '6px 8px' } }, header, ...rows)
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12, padding: 0, margin: 0, width: '100%', minWidth: 0, boxSizing: 'border-box' } }, header, ...rows)
     }
 
     function SettingsSection(props) {

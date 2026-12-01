@@ -3097,3 +3097,30 @@ panel-dock 从 1.0.x 起接管卡片外层表面并在 frame/:root 上盖 `--pd-
 - `--pd-card-track`（进度条槽）与 `--pd-card-shadow` 未使用：卡片不画进度条、不自绘 surface
 
 新增契约测试：每个语义色必须存在三层兜底链，边框必须优先 dock 变量。单测 213 → **214**。
+
+### 环境记录（2026-12-01）：valentines 上计划任务无法启动交互式进程
+
+0.6.50 安装完成后需要重启 GUI。此前一直用 `session1-run.ps1`（计划任务 + InteractiveToken 在会话 1 运行）拉起应用，
+今天该路径**彻底不执行**：
+
+- 任务存在、State=Ready、Principal=king_/InteractiveToken、DisallowStartIfOnBatteries=false（外接电源，98%）
+- 手动 `schtasks /run` 返回成功，但 LastRunTime 仍为 1999、LastTaskResult=267011（从未运行）
+- 一个只写文件的探针 payload 同样不执行；重启 Schedule 服务无效
+- 结论：不是脚本/路径问题，是**会话侧不接受交互式任务启动**（疑似锁屏/安全桌面或会话状态异常）
+
+绕行：由用户在本机手动启动 DSH。记录在此，避免下次继续在计划任务上浪费排查时间；
+若再遇到，优先确认「用户是否在看得到桌面」，再考虑换启动方式。
+
+### 0.6.50–0.6.51：头部对齐 + 卡片宽度（2026-12-01）
+
+panel-dock 1.0.34 修正了上一轮的结论：frame 是唯一的外框内边距提供者，卡片根节点必须 padding:0 / margin:0。
+本插件侧栏卡片原为 `padding: 6px 8px`，与外框 9px 叠加，导致三张卡头部水平错位（17/18/9px 那组读数）。
+
+- 0.6.50：根节点两个分支（空态与正常态）都改为 padding:0 / margin:0；头部改走 `--pd-header-*`：
+  gap 6、图标盒 14、标题 13/700/1.2、头部下边距 6。
+- 0.6.51：真机截图发现卡片被挤成一条竖缝（文字逐个换行）——卡片根节点没有宽度，
+  在 list 槽位里退化到 min-content。补 `width:100% / minWidth:0 / boxSizing:border-box`；
+  并把读取失败的原因挂到 header 的 title 上，便于以后定位（不再静默）。
+
+**真机遗留（待 panel-dock 回复）**：侧栏底部只看到 Memory 卡与 dsh-ustc-quota 的卡，且两张卡互相压住；
+本插件注册的 `ustc-pool-card`（list 槽位、order 10）没有出现。已把卡片特征与槽位信息发给 panel-dock 复核。
